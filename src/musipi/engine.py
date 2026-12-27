@@ -14,6 +14,9 @@ import numpy as np
 # Cutting a sound off abruptly clicks, so stopped voices fade out over 5 ms.
 FADE_SECONDS = 0.005
 
+# Output up to this level is left untouched, only louder peaks are rounded off.
+LIMIT = 0.8
+
 
 @dataclass(slots=True, eq=False)
 class Voice:
@@ -56,8 +59,7 @@ class Engine:
         out.fill(0)
         self.voices = [voice for voice in self.voices if self._mix(voice, out)]
         self._apply_volume(out)
-        # Soft clipping: many loud pads at once saturate instead of crackling.
-        np.tanh(out, out=out)
+        self._limit(out)
 
     def _start_pending(self) -> None:
         while self._pending:
@@ -90,6 +92,15 @@ class Engine:
         return voice.position < len(voice.sound) and (
             voice.faded is None or voice.faded < len(self._fade)
         )
+
+    @staticmethod
+    def _limit(out: np.ndarray) -> None:
+        """Squeeze peaks into the range below 1, so that many loud pads at once don't crackle."""
+        excess = np.abs(out) - LIMIT
+        if excess.max() > 0:
+            headroom = 1 - LIMIT
+            squeezed = np.sign(out) * (LIMIT + headroom * np.tanh(excess / headroom))
+            np.copyto(out, squeezed, where=excess > 0)
 
     def _apply_volume(self, out: np.ndarray) -> None:
         # Loudness is perceived roughly logarithmically; squaring makes steps feel even.
