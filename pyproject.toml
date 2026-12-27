@@ -16,6 +16,9 @@ dependencies = [
     "tomlkit>=0.13",
 ]
 
+[project.scripts]
+musipi = "musipi.cli:main"
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.9"]
 
