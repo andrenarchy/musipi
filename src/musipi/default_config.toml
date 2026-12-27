@@ -1,0 +1,55 @@
+# musipi configuration. Restart musipi after changing it.
+
+[audio]
+# Part of the output device's name (see `musipi devices`), "" for the system default.
+# "Headphones" is the Raspberry Pi's headphone jack.
+device = "Headphones"
+samplerate = 48000
+# Frames that are calculated at once.
+blocksize = 256
+# Seconds of audio to keep in reserve. Smaller means that pads respond faster, but causes
+# dropouts if it is too small. The headphone jack works in chunks of 10 ms and needs about
+# two of them; good USB audio interfaces can go lower.
+latency = 0.02
+# Volume at startup, from 0.0 to 1.0.
+volume = 0.7
+
+[midi]
+# Part of the controller's name (see `musipi devices`), "" to find it automatically.
+device = ""
+
+[sounds]
+# Where sound names like "kick" come from: "builtin", or a folder with kick.wav,
+# snare.wav and so on. Names missing in the folder fall back to the built-in sound.
+kit = "builtin"
+
+# Pads are numbered from the bottom left to the top right:
+#
+#   13 14 15 16   <- controls
+#    9 10 11 12
+#    5  6  7  8
+#    1  2  3  4
+#
+# note    MIDI note sent by the pad; `musipi learn` fills this in
+# sound   a sound name or the path of an audio file
+# gain    loudness of the sound, 1.0 if left out
+# choke   sounds with the same choke name cut each other off
+# action  instead of a sound: "volume-down", "volume-up", "stop" or "record"
+#         ("record" is reserved for the loop station and does nothing yet)
+[pads]
+1 = { note = 36, sound = "kick" }
+2 = { note = 37, sound = "snare" }
+3 = { note = 38, sound = "closed-hat", choke = "hat" }
+4 = { note = 39, sound = "open-hat", choke = "hat" }
+5 = { note = 40, sound = "low-tom" }
+6 = { note = 41, sound = "mid-tom" }
+7 = { note = 42, sound = "high-tom" }
+8 = { note = 43, sound = "clap" }
+9 = { note = 44, sound = "crash" }
+10 = { note = 45, sound = "ride" }
+11 = { note = 46, sound = "rim" }
+12 = { note = 47, sound = "cowbell" }
+13 = { note = 48, action = "volume-down" }
+14 = { note = 49, action = "volume-up" }
+15 = { note = 50, action = "record" }
+16 = { note = 51, action = "stop" }

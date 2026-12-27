@@ -1,0 +1,179 @@
+"""Reading and editing the TOML configuration file."""
+
+import os
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+import tomlkit
+
+from musipi import MusipiError
+from musipi.sounds import BUILTIN
+
+ACTIONS = ("volume-down", "volume-up", "stop", "record")
+PAD_NUMBERS = range(1, 17)
+BUILTIN_KIT = "builtin"
+
+
+class ConfigError(MusipiError):
+    pass
+
+
+@dataclass(frozen=True)
+class Pad:
+    note: int
+    sound: str | None = None
+    action: str | None = None
+    gain: float = 1.0
+    choke: str | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.note) is not int or not 0 <= self.note <= 127:
+            raise ConfigError(f"note must be a number from 0 to 127, not {self.note!r}")
+        if self.sound is not None and self.action is not None:
+            raise ConfigError("can't have both a sound and an action")
+        if self.action is not None and self.action not in ACTIONS:
+            raise ConfigError(f"unknown action {self.action!r}, use one of: {', '.join(ACTIONS)}")
+
+
+@dataclass(frozen=True)
+class Audio:
+    device: str = "Headphones"
+    samplerate: int = 48000
+    blocksize: int = 256
+    latency: str | float = 0.02
+    volume: float = 0.7
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.volume <= 1:
+            raise ConfigError(f"volume must be between 0.0 and 1.0, not {self.volume!r}")
+
+
+@dataclass(frozen=True)
+class Midi:
+    device: str = ""
+
+
+@dataclass(frozen=True)
+class Sounds:
+    kit: str = BUILTIN_KIT
+
+
+@dataclass(frozen=True)
+class Config:
+    folder: Path
+    audio: Audio = field(default_factory=Audio)
+    midi: Midi = field(default_factory=Midi)
+    sounds: Sounds = field(default_factory=Sounds)
+    pads: dict[int, Pad] = field(default_factory=dict)
+
+    def sound_path(self, sound: str) -> Path | None:
+        """The file to play for a sound, or None for the built-in one."""
+        if sound not in BUILTIN:
+            return self.folder / Path(sound).expanduser()
+        if self.sounds.kit == BUILTIN_KIT:
+            return None
+        path = self.folder / Path(self.sounds.kit).expanduser() / f"{sound}.wav"
+        return path if path.exists() else None
+
+
+def default_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(base) / "musipi" / "config.toml"
+
+
+def load(path: Path) -> Config:
+    """Read the configuration, creating the file with defaults if it doesn't exist."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        default = resources.files("musipi").joinpath("default_config.toml")
+        path.write_text(default.read_text(encoding="utf-8"), encoding="utf-8")
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        return Config(
+            folder=path.parent,
+            audio=_section(Audio, data, "audio"),
+            midi=_section(Midi, data, "midi"),
+            sounds=_section(Sounds, data, "sounds"),
+            pads=_pads(data.get("pads", {})),
+        )
+    except (tomllib.TOMLDecodeError, ConfigError) as error:
+        raise ConfigError(f"{path}: {error}") from error
+
+
+def _section[T](kind: Callable[..., T], data: dict[str, Any], name: str) -> T:
+    try:
+        return kind(**data.get(name, {}))
+    except (ConfigError, TypeError) as error:
+        raise ConfigError(f"[{name}] {error}") from error
+
+
+def _pads(data: dict[str, Any]) -> dict[int, Pad]:
+    pads: dict[int, Pad] = {}
+    notes: dict[int, str] = {}
+    for key, value in data.items():
+        if key not in map(str, PAD_NUMBERS):
+            raise ConfigError(f"pad {key}: pads are numbered from 1 to 16")
+        try:
+            pad = Pad(**value)
+        except (ConfigError, TypeError) as error:
+            raise ConfigError(f"pad {key}: {error}") from error
+        if pad.note in notes:
+            raise ConfigError(f"pads {notes[pad.note]} and {key} both use note {pad.note}")
+        notes[pad.note] = key
+        pads[int(key)] = pad
+    return pads
+
+
+# Edits go through tomlkit, which keeps the comments in the file.
+
+
+def set_notes(path: Path, notes: dict[int, int]) -> None:
+    def edit(document: tomlkit.TOMLDocument) -> None:
+        pads = document.setdefault("pads", tomlkit.table())
+        for number, note in notes.items():
+            if str(number) in pads:
+                pads[str(number)]["note"] = note
+            else:
+                pads[str(number)] = _inline(note=note)
+
+    _edit(path, edit)
+
+
+def assign(path: Path, number: int, target: str) -> None:
+    """Make a pad play a sound or perform an action."""
+
+    def edit(document: tomlkit.TOMLDocument) -> None:
+        pads = document.get("pads", {})
+        if str(number) not in pads:
+            raise ConfigError(f"pad {number} has no note yet, run `musipi learn` first")
+        kind = "action" if target in ACTIONS else "sound"
+        pads[str(number)] = _inline(note=pads[str(number)]["note"], **{kind: target})
+
+    _edit(path, edit)
+
+
+def set_kit(path: Path, kit: str) -> None:
+    def edit(document: tomlkit.TOMLDocument) -> None:
+        document.setdefault("sounds", tomlkit.table())["kit"] = kit
+
+    _edit(path, edit)
+
+
+def _inline(**values: Any) -> tomlkit.items.InlineTable:
+    table = tomlkit.inline_table()
+    table.update(values)
+    return table
+
+
+def _edit(path: Path, edit: Callable[[tomlkit.TOMLDocument], None]) -> None:
+    load(path)  # creates the file if needed and makes sure it is valid
+    document = tomlkit.parse(path.read_text(encoding="utf-8"))
+    edit(document)
+    # Replace the file in one step: the Pi may lose power at any time.
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(tomlkit.dumps(document), encoding="utf-8")
+    temporary.replace(path)
