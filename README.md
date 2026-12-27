@@ -3,7 +3,8 @@
 Music pad for Raspberry Pi (drum pad, loop station)
 
 musipi turns a Raspberry Pi and a USB MIDI pad controller into a drum machine: hit a pad, hear a
-drum. It runs without a screen and starts at boot. Recording and looping are planned, see
+drum, record what you play as a loop, and add more layers on top. It runs without a screen and starts
+at boot. Sampling from a microphone or instrument is planned, see
 [docs/loop-station.md](docs/loop-station.md).
 
 > **Status:** works on a Raspberry Pi 4 with the headphone jack and a Donner Starrypad Mini.
@@ -55,13 +56,26 @@ The top row controls musipi, the others play sounds. `musipi pads` shows the cur
 
 |             |           |                       |          |
 | ----------- | --------- | --------------------- | -------- |
-| **Volume −** | **Volume +** | **Record** (reserved) | **Stop** |
+| **Volume −** | **Volume +** | **Record**            | **Stop** |
 | Crash       | Ride      | Rim                   | Cowbell  |
 | Low tom     | Mid tom   | High tom              | Clap     |
 | Kick        | Snare     | Closed hi-hat         | Open hi-hat |
 
-*Stop* silences everything that is playing. *Record* does nothing until the loop station exists.
 Hitting a pad harder makes it louder. The volume returns to its configured value after a restart.
+
+## Loops
+
+1. Press *Record* and start playing. The loop begins with your first hit.
+2. Press *Record* again at the moment where the loop should start over. It keeps repeating from now on.
+3. Press *Record* to add a layer, and once more when you are done.
+
+| Gesture                        | Effect                                                       |
+| ------------------------------ | ------------------------------------------------------------ |
+| Press *Stop*                   | Silence everything and stop the loop; *Record* starts it again |
+| Hold *Record* and press *Stop* | Undo: remove the last layer                                  |
+| Hold *Stop* for a second       | Delete the loop when you let go, to record a new one         |
+
+musipi prints what the loop is doing, for example `Loop: recording`. Loops are gone after a restart.
 
 ## Sounds
 
@@ -134,6 +148,7 @@ uv run musipi run    # should also work on a Mac or PC with device = "" in the [
 | Module         | Purpose                                                      |
 | -------------- | ------------------------------------------------------------ |
 | `engine.py`    | Mixes the playing sounds into blocks of audio, without any I/O |
+| `looper.py`    | Records pad hits and repeats them, without any I/O           |
 | `sounds.py`    | Synthesizes the built-in sounds, loads audio files           |
 | `midi.py`      | Receives MIDI messages, handles plugging and unplugging      |
 | `audio.py`     | Passes the engine's output to the sound card                 |
