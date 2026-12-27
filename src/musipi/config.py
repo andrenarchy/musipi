@@ -44,7 +44,7 @@ class Audio:
     device: str = "Headphones"
     samplerate: int = 48000
     blocksize: int = 256
-    latency: str | float = "low"
+    latency: str | float = 0.02
     volume: float = 0.7
 
     def __post_init__(self) -> None:

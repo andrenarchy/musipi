@@ -5,10 +5,12 @@
 # "Headphones" is the Raspberry Pi's headphone jack.
 device = "Headphones"
 samplerate = 48000
-# Frames per block. Smaller means less latency, but crackles if the Pi can't keep up.
+# Frames that are calculated at once.
 blocksize = 256
-# Output buffering: "low", "high" or a number of seconds, e.g. 0.01.
-latency = "low"
+# Seconds of audio to keep in reserve. Smaller means that pads respond faster, but causes
+# dropouts if it is too small. The headphone jack works in chunks of 10 ms and needs about
+# two of them; good USB audio interfaces can go lower.
+latency = 0.02
 # Volume at startup, from 0.0 to 1.0.
 volume = 0.7
 

@@ -96,23 +96,28 @@ def _supervise(output: AudioOutput, midi: MidiInput) -> None:
             realtime = output.realtime
             if not realtime:
                 log.info("No permission for realtime priority, dropouts are more likely")
-        if output.underruns > underruns:
-            log.warning(
-                "%d audio dropouts, consider a larger blocksize", output.underruns - underruns
-            )
-            underruns = output.underruns
+        _warn_about_dropouts(output.underruns - underruns)
+        underruns = output.underruns
         time.sleep(POLL_SECONDS)
     raise AudioError("The audio output stopped unexpectedly")
+
+
+def _warn_about_dropouts(count: int) -> None:
+    if count > 0:
+        log.warning(
+            "%d audio dropouts, increase latency in the [audio] section of the configuration", count
+        )
 
 
 def demo(config: Config) -> None:
     """Play the sound of every pad once, without needing a controller."""
     engine = Engine(config.audio.samplerate, config.audio.volume)
     loaded = load_sounds(config)
-    with AudioOutput(config.audio, engine):
+    with AudioOutput(config.audio, engine) as output:
         for number, sound in sorted(loaded.items()):
             pad = config.pads[number]
             print(f"Pad {number:2}: {pad.sound}")
             engine.trigger(sound, pad.gain, pad.choke)
             time.sleep(0.6)
         time.sleep(1)
+        _warn_about_dropouts(output.underruns)

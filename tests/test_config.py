@@ -62,7 +62,7 @@ def test_edits_keep_comments_and_other_settings(path):
     assert loaded.pads[2] == Pad(note=62, action="stop")
     assert loaded.pads[3] == Pad(note=63, sound="closed-hat", choke="hat")
     assert loaded.sounds.kit == "kits/rock"
-    assert "# Frames per block." in path.read_text()
+    assert "# Volume at startup" in path.read_text()
 
 
 def test_pads_can_be_added_to_an_empty_file(path):
