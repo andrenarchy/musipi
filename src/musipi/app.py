@@ -11,12 +11,16 @@ from musipi import sounds
 from musipi.audio import AudioError, AudioOutput
 from musipi.config import Config, Pad
 from musipi.engine import Engine
-from musipi.midi import MidiInput, note_on
+from musipi.looper import Looper
+from musipi.midi import MidiInput, note_off, note_on
 
 log = logging.getLogger(__name__)
 
 VOLUME_STEP = 0.05
 POLL_SECONDS = 0.5
+
+# Holding the stop pad for this long deletes the loop.
+HOLD_SECONDS = 1.0
 
 
 class PadController:
@@ -28,10 +32,14 @@ class PadController:
         self._engine = engine
         self._pads = {pad.note: (number, pad) for number, pad in pads.items()}
         self._sounds = pad_sounds
+        self._held: dict[str, float] = {}  # actions of the pads held down, and since when
 
     def handle(self, message: Sequence[int]) -> None:
         hit = note_on(message)
         if hit is None:
+            _, pad = self._pads.get(note_off(message), (None, None))
+            if pad is not None and pad.action is not None:
+                self._release(pad.action)
             return
         note, velocity = hit
         if note not in self._pads:
@@ -39,21 +47,31 @@ class PadController:
             return
         number, pad = self._pads[note]
         if pad.action is not None:
-            self._perform(pad.action)
+            self._press(pad.action)
         elif number in self._sounds:
             gain = pad.gain * (velocity / 127) ** 1.5
             self._engine.trigger(self._sounds[number], gain, pad.choke)
 
-    def _perform(self, action: str) -> None:
+    def _press(self, action: str) -> None:
         match action:
             case "volume-down":
                 log.info("Volume %.0f%%", self._engine.change_volume(-VOLUME_STEP) * 100)
             case "volume-up":
                 log.info("Volume %.0f%%", self._engine.change_volume(VOLUME_STEP) * 100)
+            case "stop" if "record" in self._held:
+                self._engine.undo()
+                return  # don't delete the loop if stop is held for longer
             case "stop":
-                self._engine.stop_all()
+                self._engine.stop()
             case "record":
-                log.info("Recording is not available yet, see docs/loop-station.md")
+                self._engine.record()
+        self._held[action] = time.monotonic()
+
+    def _release(self, action: str) -> None:
+        pressed = self._held.pop(action, None)
+        held_long = pressed is not None and time.monotonic() - pressed >= HOLD_SECONDS
+        if action == "stop" and held_long:
+            self._engine.delete_loop()
 
 
 def load_sounds(config: Config) -> dict[int, np.ndarray]:
@@ -83,19 +101,22 @@ def run(config: Config) -> None:
     gc.freeze()
     try:
         with AudioOutput(config.audio, engine) as output:
-            _supervise(output, midi)
+            _supervise(output, midi, engine.looper)
     finally:
         midi.close()
 
 
-def _supervise(output: AudioOutput, midi: MidiInput) -> None:
-    underruns, realtime = 0, None
+def _supervise(output: AudioOutput, midi: MidiInput, looper: Looper) -> None:
+    underruns, realtime, loop = 0, None, looper.state
     while output.active:
         midi.poll()
         if output.realtime is not realtime:
             realtime = output.realtime
             if not realtime:
                 log.info("Playing without realtime priority, see the README if you hear dropouts")
+        if looper.state is not loop:
+            loop = looper.state
+            log.info("Loop: %s", loop.value)
         _warn_about_dropouts(output.underruns - underruns)
         underruns = output.underruns
         time.sleep(POLL_SECONDS)
