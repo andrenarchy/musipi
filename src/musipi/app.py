@@ -95,7 +95,7 @@ def _supervise(output: AudioOutput, midi: MidiInput) -> None:
         if output.realtime is not realtime:
             realtime = output.realtime
             if not realtime:
-                log.info("No permission for realtime priority, dropouts are more likely")
+                log.info("Playing without realtime priority, see the README if you hear dropouts")
         _warn_about_dropouts(output.underruns - underruns)
         underruns = output.underruns
         time.sleep(POLL_SECONDS)

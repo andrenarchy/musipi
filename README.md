@@ -6,8 +6,7 @@ musipi turns a Raspberry Pi and a USB MIDI pad controller into a drum machine: h
 drum. It runs without a screen and starts at boot. Recording and looping are planned, see
 [docs/loop-station.md](docs/loop-station.md).
 
-> **Status:** not yet tested on a Raspberry Pi with a real controller. The notes sent by the
-> Starrypad Mini are an assumption until you have run `musipi learn`.
+> **Status:** works on a Raspberry Pi 4 with the headphone jack and a Donner Starrypad Mini.
 
 ## Hardware
 
@@ -110,6 +109,9 @@ chunks of 10 ms. With a USB audio interface, also try a `blocksize` of 128.
 
 ## Troubleshooting
 
+- "Playing without realtime priority" is harmless unless you hear dropouts. The service has the
+  permission it needs. To get it for `musipi run` as well, run the following command and log in again:
+  `echo '@audio - rtprio 80' | sudo tee /etc/security/limits.d/musipi.conf`
 - `musipi devices` lists the MIDI inputs and audio outputs that musipi can see.
 - `musipi monitor` prints everything the controller sends. If pads don't send `note on`, the
   controller is probably in a different preset.

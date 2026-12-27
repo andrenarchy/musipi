@@ -53,7 +53,8 @@ hit again.
    and *stopped*. It belongs to the audio thread: `Engine.render` asks it for the hits in each block.
    Commands reach it through the queue that already carries the hits. Like the engine, it does no I/O
    and can be tested without hardware.
-3. **Gestures:** `PadController` also handles note off messages, to know which pads are held.
+3. **Gestures:** `PadController` also handles note off messages, to know which pads are held. The
+   Starrypad Mini sends them.
 4. **Input:** `AudioOutput` opens a `sounddevice.Stream` with input and output. The callback copies the
    input into a buffer allocated in advance; 30 seconds of stereo take about 12 MB.
 5. **Saving samples:** a background thread cuts off the silence at the start, writes a WAV file and
@@ -61,10 +62,10 @@ hit again.
 
 ## Open questions
 
-- **Do the pads send note off when released?** Holding depends on it. Check with `musipi monitor`.
 - **Can the pads' lights be controlled over MIDI?** They would be the best way to show whether musipi
   is recording. The Donner page checked so far only mentions lighting in its own MDI Suite software.
-  The alternative is a short click when recording starts and stops.
+  The Starrypad Mini has three MIDI ports: "Master" is the one to play on, "Private" may be the one
+  that software uses, and the third has no name. The alternative is a short click when recording starts and stops.
 - **Should the timing be corrected?** Aligning hits to a grid needs a tempo, which could be derived
   from the length of the first loop.
 - **Should loops survive a restart?** Samples do, because they are files. Loops could be saved too.
