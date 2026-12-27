@@ -15,7 +15,7 @@ latency = 0.02
 volume = 0.7
 
 [midi]
-# Part of the controller's name (see `musipi devices`), "" for the first one found.
+# Part of the controller's name (see `musipi devices`), "" to find it automatically.
 device = ""
 
 [sounds]

@@ -14,6 +14,9 @@ NOTE_OFF, NOTE_ON = 0x80, 0x90
 # Ports that exist without any controller being connected.
 VIRTUAL_PORTS = ("Midi Through", "PipeWire")
 
+# The Starrypad Mini has a "Private" port besides the "Master" port meant for playing.
+AVOIDED_PORT = "private"
+
 MESSAGE_NAMES = {
     0x80: "note off",
     0x90: "note on",
@@ -55,11 +58,13 @@ def _midi_in() -> rtmidi.MidiIn:
 
 
 def find_port(ports: Sequence[str], device: str) -> str | None:
-    """The first port whose name contains `device`, or the first real one if it is empty."""
-    for port in ports:
-        if device.lower() in port.lower() and (device or not port.startswith(VIRTUAL_PORTS)):
-            return port
-    return None
+    """The best port whose name contains `device`, or the best real one if it is empty."""
+    matching = [
+        port
+        for port in ports
+        if device.lower() in port.lower() and (device or not port.startswith(VIRTUAL_PORTS))
+    ]
+    return min(matching, key=lambda port: AVOIDED_PORT in port.lower(), default=None)
 
 
 class MidiInput:

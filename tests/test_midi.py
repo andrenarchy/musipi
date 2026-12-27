@@ -34,6 +34,19 @@ def test_find_port():
     assert find_port([THROUGH], "through") == THROUGH
 
 
+def test_find_port_of_the_starrypad_mini():
+    private, master, unnamed = (
+        "SINCO:SINCO STARRYPAD MINI-Private 28:0",
+        "SINCO:SINCO STARRYPAD MINI-Master 28:1",
+        "SINCO:SINCO  28:2",
+    )
+    ports = [THROUGH, private, master, unnamed]
+    assert find_port(ports, "") == master
+    assert find_port(ports, "starrypad") == master
+    assert find_port(ports, "Private") == private
+    assert find_port([THROUGH, private], "") == private
+
+
 def test_controller_can_be_plugged_in_and_out(fake_midi):
     received = []
     midi = MidiInput("", received.append)
