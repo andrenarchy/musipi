@@ -8,6 +8,7 @@ from musipi.app import PadController
 from musipi.config import ACTIONS, Pad
 from musipi.engine import Engine
 from musipi.looper import State
+from musipi.recording import Recording
 
 PADS = {
     1: Pad(note=36, sound="kick"),
@@ -173,6 +174,10 @@ class FakeSampler:
         self.events.append(number)
         return True
 
+    def capture(self):
+        self.captured = Recording(48000, 48000)
+        return self.captured
+
     def cancel(self):
         self.events.append("cancel")
 
@@ -257,6 +262,83 @@ def test_without_a_microphone_every_hit_is_played(pads, engine):
     assert [voice for voice in engine.voices if voice.faded is None] == []
 
 
+def hear(sampler, level=0.1, seconds=1):
+    """Let the microphone hear something, and nothing after that."""
+    recording = sampler.captured
+    sound = np.full((int(48000 * seconds), 1), level, dtype=np.float32)
+    recording.add(sound, recording.begin)
+    recording.add(np.zeros((48000, 1), dtype=np.float32), recording.begin + seconds)
+
+
+def test_tapping_mic_records_the_loop(pads, engine, sampler):
+    assert pads.tap(MIC) is State.RECORDING
+    assert lit(pads, MIC, RECORD, STOP) == ["RED", "DARK_RED", "ORANGE"]
+    for _ in range(200):
+        pads.render()
+    assert pads.tap(MIC) is State.PLAYING
+    hear(sampler)
+    pads.wait(0)
+    assert lit(pads, MIC) == "GREEN"
+    pads.wait(1)
+    assert lit(pads, MIC) == "DARK_RED"
+    assert pads.tap(MIC) is State.ADDING
+    assert lit(pads, MIC, RECORD) == ["YELLOW", "DARK_RED"]
+    for _ in range(210):
+        pads.render()
+    assert engine.looper.state is State.PLAYING
+    assert pads.tap(MIC) is State.PLAYING  # a moment too late, so it doesn't start another one
+    for _ in range(100):
+        pads.render()
+    assert pads.tap(MIC) is State.ADDING
+    assert pads.tap(RECORD) is State.ADDING
+    assert lit(pads, MIC, RECORD) == ["DARK_RED", "YELLOW"]
+
+
+def test_silence_does_not_become_a_layer(pads, engine, sampler):
+    for note in (RECORD, KICK, RECORD, MIC, MIC):
+        pads.tap(note)
+    assert len(engine.looper.layers) == 2
+    hear(sampler, level=0)
+    pads.wait(0)
+    assert lit(pads, MIC) == "ORANGE"
+    assert len(engine.looper.layers) == 1
+
+
+@pytest.mark.parametrize("other", [SNARE, STOP])  # sampling onto a pad, and undoing that
+@pytest.mark.parametrize("loop", [(), (RECORD, KICK, RECORD), (RECORD, KICK, RECORD, STOP)])
+def test_holding_mic_for_something_else_does_not_touch_the_loop(pads, engine, sampler, loop, other):
+    for note in loop:
+        pads.tap(note)
+    before = engine.looper.state
+    pads.press(MIC)
+    if before is State.STOPPED:
+        assert engine.looper.state is State.STOPPED  # silence is needed for sampling
+    assert pads.tap(other) is before
+    pads.release(MIC)
+    assert pads.wait(5) is before
+    assert len(engine.looper.layers) == (1 if loop else 0)
+    assert engine.looper.recording is None
+
+
+def test_mic_starts_a_stopped_loop_only_when_tapped(pads, engine, sampler):
+    for note in (RECORD, KICK, RECORD, STOP):
+        pads.tap(note)
+    pads.press(MIC)
+    pads.wait(1)
+    assert pads.release(MIC) is State.STOPPED
+    assert pads.tap(MIC) is State.ADDING
+    assert engine.looper.recording is sampler.captured
+
+
+def test_losing_the_microphone_while_recording(pads, engine, sampler):
+    for note in (RECORD, KICK, RECORD, MIC):
+        pads.tap(note)
+    sampler.available = False
+    pads.wait(0)
+    assert lit(pads, MIC) == "OFF"
+    assert len(engine.looper.layers) == 1
+
+
 def test_long_recordings_end_by_themselves(pads, sampler):
     pads.press(MIC)
     pads.tap(SNARE)
@@ -270,7 +352,7 @@ def test_long_recordings_end_by_themselves(pads, sampler):
 
 def lit(pads, *notes):
     """The names of the colors that pads have now."""
-    names = {getattr(app, name): name for name in app.__dict__ if name.isupper() and name != "PADS"}
+    names = {color: name for name, color in vars(app).items() if isinstance(color, tuple)}
     colors = pads.controller.colors()
     shown = [names[colors[note]] for note in notes]
     return shown[0] if len(shown) == 1 else shown
@@ -309,6 +391,8 @@ def test_drums_show_what_happens_with_the_microphone(pads, sampler):
     drums = KICK, SNARE, SILENT
     assert lit(pads, MIC, *drums) == ["DARK_RED", "VIOLET", "VIOLET", "VIOLET"]
     pads.press(MIC)
+    assert lit(pads, *drums) == ["VIOLET"] * 3  # it could be just a tap
+    pads.wait(0.3)
     assert lit(pads, *drums) == ["PINK"] * 3
     pads.tap(SNARE)
     assert lit(pads, *drums) == ["VIOLET", "RED", "VIOLET"]

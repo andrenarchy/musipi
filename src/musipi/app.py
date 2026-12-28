@@ -14,6 +14,7 @@ from musipi.engine import Engine
 from musipi.lights import Color, Lights
 from musipi.looper import Looper, State
 from musipi.midi import MidiInput, note_off, note_on
+from musipi.recording import Recording
 from musipi.sampling import Sampler
 
 log = logging.getLogger(__name__)
@@ -30,12 +31,21 @@ DARK_CYAN: Color = (0, 30, 30)
 VIOLET: Color = (90, 0, 250)
 PINK: Color = (250, 0, 120)
 
+# The pad that records, by the state of the loop.
+ACTIVE = {State.RECORDING: RED, State.ADDING: YELLOW}
+
 VOLUME_STEP = 0.05
 TICK_SECONDS = 0.02
 POLL_SECONDS = 0.5
 
 # Holding the stop pad for this long deletes the loop.
 HOLD_SECONDS = 1.0
+
+# Tapping the mic pad to end a recording has no effect if the round has just ended by itself.
+GRACE_SECONDS = 0.5
+
+# A pad that is released within this time was only tapped.
+TAP_SECONDS = 0.3
 
 BLINK_SECONDS = 0.5  # on and off once
 FLASH_SECONDS = 0.1  # at the start of the loop
@@ -59,6 +69,9 @@ class PadController:
         self._sampler = sampler
         self._sampling: int | None = None  # the pad that is being recorded onto
         self._results: dict[int, tuple[Color, float]] = {}  # to show on pads, and until when
+        self._recordings: list[Recording] = []  # for the loop, until they are done
+        self._just_started: Recording | None = None  # by the mic pad that is still held
+        self._start_on_release = False
         self._replaced: list[tuple[int, Pad, np.ndarray | None]] = []  # by samples, for undo
         self._held: dict[str, float] = {}  # actions of the pads held down, and since when
 
@@ -80,6 +93,7 @@ class PadController:
         elif "volume" in self._held:
             self._set_volume(self._level(number))
         elif self._ready_to_sample():
+            self._take_back_recording()
             if self._sampler.start(number):
                 self._sampling = number
         elif number in self._sounds:
@@ -94,10 +108,15 @@ class PadController:
             self._engine.delete_loop()
         if self._sampling is not None and self._sampler.full:
             self._finish_sampling()
+        for recording in list(self._recordings):
+            if recording.done or not self._microphone_connected():
+                self._recordings.remove(recording)
+                self._check_recording(recording)
 
     def reset(self) -> None:
         """Forget which pads are held, because a new controller doesn't tell about their release."""
         self._held.clear()
+        self._just_started, self._start_on_release = None, False
         self._cancel_sampling()
 
     def _press(self, action: str) -> None:
@@ -110,10 +129,13 @@ class PadController:
                 self._engine.record()
             case "mic" if not self._microphone_connected():
                 log.info("There is no microphone. Connect one and restart musipi")
+            case "mic":
+                self._press_mic()
             case "stop" if self._sampling is not None:
                 self._cancel_sampling()
                 return  # the loop must not be deleted if stop is held for longer
             case "stop" if "mic" in self._held and self._sampler is not None:
+                self._take_back_recording()
                 self._sampler.undo(self._restore_sound)
                 return
             case "stop" if "record" in self._held:
@@ -124,9 +146,48 @@ class PadController:
         self._held[action] = time.monotonic()
 
     def _release(self, action: str) -> None:
-        self._held.pop(action, None)
+        pressed = self._held.pop(action, None)
         if action == "mic":
             self._finish_sampling()
+            tapped = pressed is not None and time.monotonic() - pressed < TAP_SECONDS
+            if self._start_on_release and tapped:
+                self._start_recording()
+            self._just_started, self._start_on_release = None, False
+
+    def _press_mic(self) -> None:
+        looper = self._engine.looper
+        if looper.recording is not None:
+            self._engine.finish_recording()
+        elif looper.since_full_round < GRACE_SECONDS * self._engine.samplerate:
+            pass
+        elif looper.state is State.STOPPED:
+            # The loop must stay silent if the pad is held for sampling.
+            self._start_on_release = True
+        else:
+            self._start_recording()
+
+    def _start_recording(self) -> None:
+        self._just_started = self._sampler.capture()
+        self._recordings.append(self._just_started)
+        self._engine.capture(self._just_started)
+
+    def _take_back_recording(self) -> None:
+        """The mic pad is used for something else, so pressing it didn't mean the loop."""
+        if self._just_started is not None:
+            self._engine.discard(self._just_started)
+        self._just_started, self._start_on_release = None, False
+
+    def _check_recording(self, recording: Recording) -> None:
+        if recording.cancelled:
+            return
+        if recording.silent:
+            log.info("Heard nothing for the loop")
+            self._engine.discard(recording)
+        else:
+            log.info("Added %.1f s from the microphone to the loop", recording.seconds)
+        for number, pad in self._pads.items():
+            if pad.action == "mic":
+                self._show_result(number, not recording.silent)
 
     def _ready_to_sample(self) -> bool:
         return "mic" in self._held and self._sampling is None and self._microphone_connected()
@@ -159,19 +220,20 @@ class PadController:
 
     def _color(self, number: int, pad: Pad) -> Color:
         now, state = time.monotonic(), self._engine.looper.state
+        recording = self._engine.looper.recording is not None  # from the microphone
         match pad.action:
             case None:
                 return self._drum_color(number, now)
             case "record" if state is State.READY:
                 return RED if now % BLINK_SECONDS < BLINK_SECONDS / 2 else OFF
-            case "record" if state is State.RECORDING:
-                return RED
-            case "record" if state is State.ADDING:
-                return YELLOW
+            case "mic" if not self._microphone_connected():
+                return OFF
+            case "record" | "mic" if recording == (pad.action == "mic") and state in ACTIVE:
+                return ACTIVE[state]
+            case "mic":
+                return self._result(number, now) or DARK_RED
             case "record":
                 return DARK_RED
-            case "mic":
-                return DARK_RED if self._microphone_connected() else OFF
             case "stop" if state is State.EMPTY:
                 return OFF
             case "stop" if state is State.STOPPED:
@@ -184,14 +246,17 @@ class PadController:
                 return CYAN
 
     def _drum_color(self, number: int, now: float) -> Color:
-        result, until = self._results.get(number, (OFF, 0.0))
         if number == self._sampling:
             return RED
         if "volume" in self._held:
             return CYAN if self._level(number) <= self._engine.volume + 0.001 else DARK_CYAN
-        if now < until:
-            return result
-        return PINK if self._ready_to_sample() else VIOLET
+        # Short taps on the mic pad have another meaning.
+        held = now - self._held.get("mic", now) >= TAP_SECONDS
+        return self._result(number, now) or (PINK if held and self._ready_to_sample() else VIOLET)
+
+    def _result(self, number: int, now: float) -> Color | None:
+        color, until = self._results.get(number, (OFF, 0.0))
+        return color if now < until else None
 
     def _loop_has_just_started(self) -> bool:
         looper = self._engine.looper
