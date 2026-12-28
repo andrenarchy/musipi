@@ -54,6 +54,10 @@ uv downloads the right Python version by itself. To update later, run
 
 The top row controls musipi, the others play sounds. `musipi pads` shows the current layout.
 
+On the Starrypad Mini, musipi also sets the colors of the pads: dark green for *Volume −*, bright green
+for *Volume +*, red for *Record*, orange for *Stop*, and violet for all drums. The colors move along when
+you give a pad another function.
+
 |             |           |                       |          |
 | ----------- | --------- | --------------------- | -------- |
 | **Volume −** | **Volume +** | **Record**            | **Stop** |
@@ -127,6 +131,8 @@ chunks of 10 ms. With a USB audio interface, also try a `blocksize` of 128.
   permission it needs. To get it for `musipi run` as well, run the following command and log in again:
   `echo '@audio - rtprio 80' | sudo tee /etc/security/limits.d/musipi.conf`
 - `musipi devices` lists the MIDI inputs and audio outputs that musipi can see.
+- If the pads don't get their colors, the log says why. musipi only knows the controller's first preset:
+  if you use another one, switch to the first and run `musipi learn` again.
 - `musipi monitor` prints everything the controller sends. If pads don't send `note on`, the
   controller is probably in a different preset.
 - "Could not open the audio output" usually means that musipi is already running as a service. Stop
@@ -151,6 +157,7 @@ uv run musipi run    # should also work on a Mac or PC with device = "" in the [
 | `looper.py`    | Records pad hits and repeats them, without any I/O           |
 | `sounds.py`    | Synthesizes the built-in sounds, loads audio files           |
 | `midi.py`      | Receives MIDI messages, handles plugging and unplugging      |
+| `lights.py`    | Sets the colors of the Starrypad Mini's pads                 |
 | `audio.py`     | Passes the engine's output to the sound card                 |
 | `app.py`       | Connects pads to sounds and actions                          |
 | `config.py`    | Reads and edits the configuration file                       |

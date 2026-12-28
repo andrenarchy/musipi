@@ -63,8 +63,8 @@ def test_find_port_of_the_starrypad_mini():
 
 
 def test_controller_can_be_plugged_in_and_out(fake_midi):
-    received = []
-    midi = MidiInput("", received.append)
+    received, connected = [], []
+    midi = MidiInput("", received.append, lambda: connected.append(midi.port))
     midi.poll()
     assert midi.port is None
 
@@ -80,7 +80,9 @@ def test_controller_can_be_plugged_in_and_out(fake_midi):
 
     fake_midi.ports = [THROUGH, PAD]
     midi.poll()
+    midi.poll()
     assert midi.port == PAD
+    assert connected == [PAD, PAD]
 
 
 def test_failure_to_open_is_retried(fake_midi):

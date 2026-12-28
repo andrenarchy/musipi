@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from musipi import sounds
+from musipi import lights, sounds
 from musipi.audio import AudioError, AudioOutput
 from musipi.config import Config, Pad
 from musipi.engine import Engine
@@ -15,6 +15,15 @@ from musipi.looper import Looper
 from musipi.midi import MidiInput, note_off, note_on
 
 log = logging.getLogger(__name__)
+
+# Red, green and blue. The volume pads differ in brightness.
+ACTION_COLORS: dict[str, lights.Color] = {
+    "volume-down": (0, 40, 0),
+    "volume-up": (0, 250, 0),
+    "record": (250, 0, 0),
+    "stop": (250, 160, 0),
+}
+DRUM_COLOR: lights.Color = (90, 0, 250)
 
 VOLUME_STEP = 0.05
 POLL_SECONDS = 0.5
@@ -91,11 +100,20 @@ def load_sounds(config: Config) -> dict[int, np.ndarray]:
     return loaded
 
 
+def light_pads(pads: Mapping[int, Pad]) -> None:
+    """Show by color what the pads do, if the controller supports it."""
+    colors = {pad.note: ACTION_COLORS.get(pad.action, DRUM_COLOR) for pad in pads.values()}
+    try:
+        lights.set_colors(colors)
+    except lights.LightsError as error:
+        log.warning("Could not set the pad colors: %s", error)
+
+
 def run(config: Config) -> None:
     """Play until interrupted. Raises AudioError if the audio output goes away."""
     engine = Engine(config.audio.samplerate, config.audio.volume)
     controller = PadController(engine, config.pads, load_sounds(config))
-    midi = MidiInput(config.midi.device, controller.handle)
+    midi = MidiInput(config.midi.device, controller.handle, lambda: light_pads(config.pads))
     # Exempt everything loaded so far from garbage collection to keep its pauses short.
     gc.collect()
     gc.freeze()
