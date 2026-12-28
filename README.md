@@ -55,30 +55,56 @@ uv downloads the right Python version by itself. To update later, run
 
 The top row controls musipi, the others play sounds. `musipi pads` shows the current layout.
 
-On the Starrypad Mini, musipi also sets the colors of the pads: dark green for *Volume −*, bright green
-for *Volume +*, red for *Record*, orange for *Stop*, and violet for all drums. The colors move along when
-you give a pad another function.
+|             |            |               |                 |
+| ----------- | ---------- | ------------- | --------------- |
+| **Volume**  | **Record** | **Mic**       | **Play / Stop** |
+| Crash       | Ride       | Rim           | Cowbell         |
+| Low tom     | Mid tom    | High tom      | Clap            |
+| Kick        | Snare      | Closed hi-hat | Open hi-hat     |
 
-|             |           |                       |          |
-| ----------- | --------- | --------------------- | -------- |
-| **Volume −** | **Volume +** | **Record**            | **Stop** |
-| Crash       | Ride      | Rim                   | Cowbell  |
-| Low tom     | Mid tom   | High tom              | Clap     |
-| Kick        | Snare     | Closed hi-hat         | Open hi-hat |
+| Gesture                               | Effect                                                     |
+| ------------------------------------- | ---------------------------------------------------------- |
+| Hold *Volume* and hit a drum pad      | Set the volume: bottom left is quietest, top right loudest |
+| Tap *Record*                          | Record a loop or add a layer, see [Loops](#loops)          |
+| Hold *Record* and tap *Play / Stop*   | Undo: remove the last layer                                |
+| Hold *Mic* and hit a drum pad         | Record a new sound for the pad, see [Sampling](#sampling)  |
+| Hold *Mic* and tap *Play / Stop*      | Undo: give the last pad its previous sound back            |
+| Tap *Play / Stop*                     | Silence everything and stop the loop, or start it again    |
+| Hold *Play / Stop* for a second       | Delete the loop                                            |
 
-Hitting a pad harder makes it louder. The volume returns to its configured value after a restart.
+Hitting a drum pad harder makes it louder. The volume returns to its configured value after a restart.
+
+On the Starrypad Mini, musipi also sets the colors of the pads: cyan for *Volume*, red for *Record*, pink
+for *Mic*, orange for *Play / Stop*, and violet for all drums. The colors move along when you give a pad
+another function.
+
+**Coming from an older version?** Your configuration still has the old top row. This changes it:
+
+```bash
+musipi assign 13 volume
+musipi assign 14 record
+musipi assign 15 mic
+musipi assign 16 stop
+```
 
 ## Loops
 
-1. Press *Record* and start playing. The loop begins with your first hit.
-2. Press *Record* again at the moment where the loop should start over. It keeps repeating from now on.
-3. Press *Record* to add a layer, and once more when you are done.
+1. Tap *Record* and start playing. The loop begins with your first hit.
+2. Tap *Record* again at the moment where the loop should start over. It keeps repeating from now on.
+3. Tap *Record* to add a layer, and once more when you are done.
 
-| Gesture                        | Effect                                                       |
-| ------------------------------ | ------------------------------------------------------------ |
-| Press *Stop*                   | Silence everything and stop the loop; *Record* starts it again |
-| Hold *Record* and press *Stop* | Undo: remove the last layer                                  |
-| Hold *Stop* for a second       | Delete the loop when you let go, to record a new one         |
+**The first layer decides how long the loop is.** Everything you add later keeps its place in the loop:
+
+```
+first layer             K . . . S . . .
+added in several rounds . a . . . . . .   . . b . . . . .   . . . . . c . .
+result                  K a b . S c . .
+```
+
+So you can start and end a layer anywhere, also across the end of the loop. What you add repeats from the
+next round on, even before the layer is finished.
+
+If the loop is stopped, *Play / Stop* starts it without recording. *Record* starts it and adds a layer.
 
 musipi prints what the loop is doing, for example `Loop: recording`. Loops are gone after a restart.
 
@@ -86,12 +112,12 @@ musipi prints what the loop is doing, for example `Loop: recording`. Loops are g
 
 With a USB microphone, any drum pad can get a new sound:
 
-1. Hold *Record* for at least half a second.
-2. While holding it, hit the pad. It stays silent; if you hear its drum, you were too fast.
-3. Make your sound, for up to 30 seconds, then let go of *Record*.
+1. Hold *Mic* and hit the pad. It stays silent.
+2. Make your sound, for up to 30 seconds, then let go of *Mic*.
 
 The pad plays the new sound a moment later. musipi cuts off the silence around it and brings it to the
-same level as the drums. Pressing *Stop* before letting go of *Record* cancels the recording.
+same level as the drums. Tapping *Play / Stop* before letting go of *Mic* cancels the recording, tapping
+it later while holding *Mic* gives the pad its previous sound back.
 
 - The microphone also hears what is playing, so use headphones or stop the loop first.
 - A loop that is playing continues, and keeps the pad's old sound where it was already used.

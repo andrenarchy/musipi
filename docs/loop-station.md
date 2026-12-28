@@ -7,7 +7,7 @@ This document explains the design of loops and sampling. How to use them is desc
 
 - Record what is played on the pads as a loop, and add more layers on top. *(done)*
 - Record sound from a microphone or instrument onto a pad. *(done)*
-- Usable without a screen, with nothing to remember but two pads.
+- Usable without a screen: every control pad has one purpose.
 
 ## One mechanism for both kinds of recording
 
@@ -33,22 +33,25 @@ hit again.
 | Recording | Playing           | Stopped         |
 | Playing   | Adding            | Stopped         |
 | Adding    | Playing           | Stopped         |
-| Stopped   | Playing           | Stopped         |
+| Stopped   | Adding            | Playing         |
 
 Ready turns into Recording with the first hit, which is the start of the loop.
 
 - **Timing:** hits sound from the beginning of the next block, and that is the position that is
   recorded. A loop therefore repeats exactly what was heard.
+- **Length:** the first layer decides how long the loop is. A hit in a later layer is stored with its
+  position in the loop, no matter in which round it was played.
 - **Gestures:** *Record* acts when it is pressed, not when it is released, or loops would get the wrong
   length. If *Stop* follows while it is held, undo also takes back what pressing *Record* has started.
+- **Holding *Stop*** deletes the loop after a second, without waiting for the release.
 
 ## How sampling works
 
-Holding *Record* and hitting a pad records onto that pad until *Record* is released.
+Holding *Mic* and hitting a pad records onto that pad until *Mic* is released. This has its own pad because
+*Record* and the first hit of the next round often come at the same time when a loop is closed.
 
-- **Gesture:** when a loop is closed, *Record* and the first hit of the next round often come at the same
-  time. A hit therefore only starts sampling if *Record* has been held for half a second and no other pad
-  was hit since. What pressing *Record* has done to the loop is taken back, unless it completed the loop.
+- **Undo:** musipi remembers what a sample has replaced until it is restarted, including the loudness and
+  choke group of the pad.
 - **Hardware:** the microphone can be a different device than the output. A sample is recorded first and
   played later, so it doesn't matter that their clocks differ slightly.
 - **Input:** `AudioInput` listens all the time, because opening a microphone takes too long, but only
