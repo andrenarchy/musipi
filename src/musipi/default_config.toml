@@ -4,6 +4,8 @@
 # Part of the output device's name (see `musipi devices`), "" for the system default.
 # "Headphones" is the Raspberry Pi's headphone jack.
 device = "Headphones"
+# Part of the microphone's name (see `musipi devices`), "" for the first one found.
+input = ""
 samplerate = 48000
 # Frames that are calculated at once.
 blocksize = 256

@@ -42,6 +42,7 @@ class Pad:
 @dataclass(frozen=True)
 class Audio:
     device: str = "Headphones"
+    input: str = ""
     samplerate: int = 48000
     blocksize: int = 256
     latency: str | float = 0.02

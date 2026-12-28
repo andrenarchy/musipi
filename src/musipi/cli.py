@@ -67,7 +67,7 @@ def _parser() -> argparse.ArgumentParser:
 
     command("run", run, "play sounds when pads are hit")
     command("test", test, "play the sound of every pad once, without a controller")
-    command("devices", devices, "list MIDI inputs and audio outputs")
+    command("devices", devices, "list MIDI inputs, audio outputs and microphones")
     command("monitor", monitor, "print the messages sent by the controller")
     command("learn", learn, "find out which pad sends which note")
     command("pads", pads, "show what every pad does")
@@ -106,6 +106,9 @@ def devices(_args: argparse.Namespace) -> None:
 
     print("Audio outputs:")
     for _, name in audio.output_devices():
+        print(f"  {name}")
+    print("Audio inputs:")
+    for _, name in audio.input_devices():
         print(f"  {name}")
     print("MIDI inputs:")
     for port in input_ports():
