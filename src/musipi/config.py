@@ -65,11 +65,15 @@ class Sounds:
 
 @dataclass(frozen=True)
 class Config:
-    folder: Path
+    path: Path
     audio: Audio = field(default_factory=Audio)
     midi: Midi = field(default_factory=Midi)
     sounds: Sounds = field(default_factory=Sounds)
     pads: dict[int, Pad] = field(default_factory=dict)
+
+    @property
+    def folder(self) -> Path:
+        return self.path.parent
 
     def sound_path(self, sound: str) -> Path | None:
         """The file to play for a sound, or None for the built-in one."""
@@ -95,7 +99,7 @@ def load(path: Path) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         return Config(
-            folder=path.parent,
+            path=path,
             audio=_section(Audio, data, "audio"),
             midi=_section(Midi, data, "midi"),
             sounds=_section(Sounds, data, "sounds"),
