@@ -70,10 +70,13 @@ def find_port(ports: Sequence[str], device: str) -> str | None:
 class MidiInput:
     """Passes messages from a controller to `handler`. Call `poll` regularly."""
 
-    def __init__(self, device: str, handler: Handler) -> None:
+    def __init__(
+        self, device: str, handler: Handler, on_connect: Callable[[], None] = lambda: None
+    ) -> None:
         self.port: str | None = None
         self._device = device
         self._handler = handler
+        self._on_connect = on_connect
         self._scanner = _midi_in()
         self._input: rtmidi.MidiIn | None = None
         self._waiting = False
@@ -104,6 +107,7 @@ class MidiInput:
             return
         self._input, self.port, self._waiting = midi_in, port, False
         log.info("MIDI controller connected: %s", port)
+        self._on_connect()
 
     def _receive(self, event: tuple[Sequence[int], float], _data: object) -> None:
         message, _delta = event
