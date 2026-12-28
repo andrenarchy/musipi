@@ -102,7 +102,9 @@ def test_recording(devices):
     assert list(recorded[:: audio.INPUT_BLOCKSIZE, 0]) == [2, 3]
 
     microphone.start()
+    assert not microphone.full
     play(*[5] * 2000)
+    assert microphone.full
     assert len(microphone.stop()) / microphone.samplerate == pytest.approx(30, abs=0.1)
 
     microphone.close()

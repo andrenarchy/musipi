@@ -157,9 +157,20 @@ class AudioInput:
     def close(self) -> None:
         self._stream.close()
 
+    @property
+    def active(self) -> bool:
+        """Whether the microphone is still connected."""
+        return self._stream.active
+
+    @property
+    def full(self) -> bool:
+        """Whether the longest possible recording has been reached."""
+        blocks = self._blocks
+        return blocks is not None and len(blocks) * INPUT_BLOCKSIZE >= MAX_SECONDS * self.samplerate
+
     def start(self) -> bool:
         """Start recording. Returns False if the microphone has been disconnected."""
-        self._blocks = [] if self._stream.active else None
+        self._blocks = [] if self.active else None
         return self._blocks is not None
 
     def stop(self) -> np.ndarray | None:
@@ -169,7 +180,7 @@ class AudioInput:
 
     def _callback(self, data: np.ndarray, _frames: int, _time: object, _status: object) -> None:
         blocks = self._blocks
-        if blocks is not None and len(blocks) * INPUT_BLOCKSIZE < MAX_SECONDS * self.samplerate:
+        if blocks is not None and not self.full:
             blocks.append(data.copy())
 
 

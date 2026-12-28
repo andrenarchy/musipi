@@ -66,19 +66,21 @@ def settings(tmp_path):
 
 
 def sample(settings, *recordings):
-    """Record onto pad 3 and return what the pads get to use."""
-    used, microphone = [], FakeInput()
+    """Record onto pad 3 and return what the pads get to use, and whether that was reported."""
+    used, reports, microphone = [], [], FakeInput()
     sampler = Sampler(microphone, settings)
     for microphone.recorded in recordings:
         sampler.start(3)
-        sampler.finish(lambda *result: used.append(result))
+        sampler.finish(lambda *result: used.append(result), lambda *report: reports.append(report))
     sampler.close()
     assert microphone.events == ["start", "stop"] * len(recordings) + ["close"]
-    return used
+    assert {number for number, _ in reports} == {3}
+    return used, [saved for _, saved in reports]
 
 
 def test_samples_are_saved_and_assigned(settings):
-    ((number, name, sound),) = sample(settings, recording())
+    ((number, name, sound),), reports = sample(settings, recording())
+    assert reports == [True]
     assert (number, name) == (3, "samples/sample-001.wav")
     assert sound.shape[1] == 2
     assert len(sound) / 48000 == pytest.approx(0.6, abs=0.02)  # at the output's sample rate
@@ -88,22 +90,21 @@ def test_samples_are_saved_and_assigned(settings):
 
 
 def test_earlier_samples_are_never_overwritten(settings):
-    names = [name for _, name, _ in sample(settings, recording(), recording())]
-    names += [name for _, name, _ in sample(settings, recording())]
+    names = [name for _, name, _ in sample(settings, recording(), recording())[0]]
+    names += [name for _, name, _ in sample(settings, recording())[0]]
     assert names == [f"samples/sample-00{number}.wav" for number in (1, 2, 3)]
 
 
 def test_pads_keep_their_sound_if_nothing_was_recorded(settings, caplog):
     caplog.set_level("INFO")
-    assert sample(settings, None, recording(level=0, noise=0)) == []
-    assert "nothing recorded" in caplog.text
-    assert "heard nothing" in caplog.text
+    assert sample(settings, None, recording(level=0, noise=0)) == ([], [False, False])
+    assert caplog.text.count("heard nothing") == 2
     assert config.load(settings.path).pads[3].sound == "closed-hat"
 
 
 def test_problems_with_saving_are_logged(settings, caplog):
     (settings.folder / sampling.FOLDER).write_text("a file where the folder should be")
-    assert sample(settings, recording()) == []
+    assert sample(settings, recording()) == ([], [False])
     assert "Could not save the sound of a pad" in caplog.text
 
 
@@ -111,7 +112,7 @@ def test_missing_microphone_is_reported(settings, caplog):
     microphone = FakeInput()
     microphone.connected = False
     sampler = Sampler(microphone, settings)
-    sampler.start(3)
+    assert not sampler.start(3)
     sampler.close()
     assert "the microphone is gone" in caplog.text
 
@@ -122,7 +123,7 @@ def test_undo_is_permanent_as_well(settings, caplog):
     sampler = Sampler(FakeInput(), settings)
     sampler._input.recorded = recording()
     sampler.start(3)
-    sampler.finish(lambda *_: None)
+    sampler.finish(lambda *_: None, lambda *_: None)
     sampler.undo(lambda: (3, before.pads[3]))
     sampler.undo(lambda: None)
     sampler.close()

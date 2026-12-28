@@ -16,6 +16,8 @@ log = logging.getLogger(__name__)
 
 FOLDER = "samples"
 
+Use = Callable[[int, str, np.ndarray], None]
+
 # The microphone hears the pad being hit, so the first moment is left out.
 SKIP_SECONDS = 0.1
 
@@ -67,24 +69,35 @@ class Sampler:
         # Files are processed one after the other, without holding up the pads.
         self._worker = ThreadPoolExecutor(max_workers=1)
 
-    def start(self, number: int) -> None:
+    @property
+    def available(self) -> bool:
+        return self._input.active
+
+    @property
+    def full(self) -> bool:
+        return self._input.full
+
+    def start(self, number: int) -> bool:
+        """Start recording. Returns whether that was possible."""
         self._number = number
-        if self._input.start():
+        started = self._input.start()
+        if started:
             log.info("Pad %d: recording", number)
         else:
             log.warning("Pad %d: the microphone is gone, reconnect it and restart musipi", number)
+        return started
 
     def cancel(self) -> None:
         self._input.stop()
         log.info("Pad %d: recording cancelled", self._number)
 
-    def finish(self, use: Callable[[int, str, np.ndarray], None]) -> None:
-        """Stop recording. `use` gets the pad, the name of its new sound and the sound itself."""
-        recording = self._input.stop()
-        if recording is None:
-            log.info("Pad %d: nothing recorded, keeping its sound", self._number)
-        else:
-            self._submit(self._process, self._number, recording, use)
+    def finish(self, use: Use, report: Callable[[int, bool], None]) -> None:
+        """Stop recording and save the sound.
+
+        `use` gets the pad, the name of its new sound and the sound itself. In the end, `report`
+        gets the pad and whether it has a new sound.
+        """
+        self._submit(self._process, self._number, self._input.stop(), use, report)
 
     def undo(self, restore: Callable[[], tuple[int, config.Pad] | None]) -> None:
         """Make the result of `restore`, a pad and its previous settings, permanent."""
@@ -106,18 +119,30 @@ class Sampler:
         self._worker.submit(run)
 
     def _process(
-        self, number: int, recording: np.ndarray, use: Callable[[int, str, np.ndarray], None]
+        self,
+        number: int,
+        recording: np.ndarray | None,
+        use: Use,
+        report: Callable[[int, bool], None],
     ) -> None:
-        sound = trim(recording, self._input.samplerate)
+        saved = False
+        try:
+            saved = self._save_and_use(number, recording, use)
+        finally:
+            report(number, saved)
+
+    def _save_and_use(self, number: int, recording: np.ndarray | None, use: Use) -> bool:
+        sound = None if recording is None else trim(recording, self._input.samplerate)
         if sound is None:
             log.info("Pad %d: heard nothing, keeping its sound", number)
-            return
+            return False
         path = self._save(sound)
         name = path.relative_to(self._settings.folder).as_posix()
         use(number, name, sounds.load(path, self._settings.audio.samplerate))
         config.assign(self._settings.path, number, name)
         seconds = len(sound) / self._input.samplerate
         log.info("Pad %d: plays %s now (%.1f s)", number, name, seconds)
+        return True
 
     def _restore(self, restore: Callable[[], tuple[int, config.Pad] | None]) -> None:
         restored = restore()

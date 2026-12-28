@@ -1,8 +1,10 @@
+import time
+
 import pytest
 import rtmidi
 
-from musipi import app, lights
-from musipi.config import ACTIONS, Pad
+from musipi import lights
+from musipi.lights import Lights
 
 RED, BLUE = (250, 0, 0), (0, 0, 250)
 CYAN = (0, 250, 250)
@@ -113,62 +115,89 @@ def test_other_and_damaged_messages_are_ignored():
 def test_colors_are_set_by_note(monkeypatch, pad_size):
     starrypad = Starrypad(monkeypatch, pad_size)
     before = bytes(starrypad.memory)
-    lights.set_colors({36: BLUE, 51: (1, 2, 255), 120: BLUE})
+    pads = Lights()
+    pads.connect({36: BLUE, 51: (1, 2, 255), 120: BLUE})
     assert (starrypad.color(36), starrypad.color(51)) == (BLUE, (1, 2, 255))
     changed = {i for i, value in enumerate(starrypad.memory) if value != before[i]}
     first, last = 32 * pad_size + 5, 47 * pad_size + 5
     assert changed <= {*range(first, first + 3), *range(last, last + 3)}
+
+    pads.show({36: RED, 51: BLUE, 120: RED})
+    assert (starrypad.color(36), starrypad.color(51)) == (RED, BLUE)
+    pads.close()
+    assert starrypad.memory == before
     assert starrypad.open == 0
 
 
-def test_only_different_colors_are_written(starrypad):
-    lights.set_colors({4: CYAN, 5: BLUE})
+def test_only_changes_are_written_and_repeated_once(starrypad, monkeypatch):
+    clock = [0.0]
+    pads = Lights()
+    pads.connect({4: CYAN, 5: BLUE})
     assert starrypad.writes == [26 + 5]
-    lights.set_colors({4: CYAN, 5: BLUE})
-    assert len(starrypad.writes) == 1
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    starrypad.writes.clear()
+    starrypad.ignored_writes = 1
+    for clock[0] in (0.0, 0.1, 0.3, 0.4, 0.9):
+        pads.show({4: RED, 5: BLUE})
+    assert starrypad.writes == [5, 5]
+    assert starrypad.color(4) == RED
+    assert len(starrypad.answers) <= 2  # they don't pile up
 
 
 def test_lost_messages_are_repeated(starrypad):
     starrypad.ignored_requests = starrypad.ignored_writes = 1
-    lights.set_colors({4: BLUE, 5: BLUE})
+    Lights().connect({4: BLUE, 5: BLUE})
     assert starrypad.color(4) == starrypad.color(5) == BLUE
 
 
-def test_nothing_is_written_when_in_doubt(starrypad):
-    with pytest.raises(lights.LightsError, match="none of the configured notes"):
-        lights.set_colors({100: BLUE})
+def test_nothing_is_written_when_in_doubt(starrypad, caplog):
+    def problem(colors):
+        caplog.clear()
+        pads = Lights()
+        pads.connect(colors)
+        pads.show({4: RED})
+        pads.close()
+        return caplog.text
+
+    assert "none of the configured notes" in problem({100: BLUE})
     starrypad.memory[:] = bytes(range(250)) * 48
-    with pytest.raises(lights.LightsError, match="not supported"):
-        lights.set_colors({4: BLUE})
+    assert "not supported" in problem({4: BLUE})
     starrypad.ignored_requests = 99
-    with pytest.raises(lights.LightsError, match="does not answer"):
-        lights.set_colors({4: BLUE})
+    assert "Could not set the pad colors: the controller does not answer" in problem({4: BLUE})
     assert starrypad.writes == []
     assert starrypad.open == 0
 
 
-def test_refused_colors_are_reported(starrypad):
+def test_refused_colors_are_reported(starrypad, caplog):
     starrypad.ignored_writes = 99
-    with pytest.raises(lights.LightsError, match="did not accept the colors of 1 pad"):
-        lights.set_colors({4: BLUE})
+    Lights().connect({4: BLUE})
+    assert "did not accept the colors of 1 pad" in caplog.text
 
 
 def test_other_controllers_are_left_alone(starrypad):
     starrypad.ports = ["Other 20:0"]
-    lights.set_colors({4: BLUE})
+    pads = Lights()
+    pads.connect({4: BLUE})
+    pads.show({4: RED})
+    pads.close()
     assert starrypad.answers == starrypad.writes == []
+    assert starrypad.open == 0
 
 
-def test_pads_show_what_they_do(starrypad):
-    pads = {1: Pad(note=36, sound="kick"), 2: Pad(note=37, sound="snare")}
-    pads |= {13 + i: Pad(note=48 + i, action=action) for i, action in enumerate(ACTIONS)}
-    app.light_pads(pads)
-    assert starrypad.color(36) == starrypad.color(37) == app.DRUM_COLOR
-    controls = {starrypad.color(48 + i) for i in range(len(ACTIONS))}
-    assert len(controls | {app.DRUM_COLOR}) == len(ACTIONS) + 1
+def test_lights_come_back_with_the_controller(starrypad, monkeypatch, caplog):
+    pads = Lights()
+    pads.connect({4: BLUE})
 
+    def fail(_message):
+        raise rtmidi.SystemError("unplugged")
 
-def test_problems_with_the_lights_are_only_logged(starrypad, caplog):
-    starrypad.ignored_requests = 99
-    app.light_pads({1: Pad(note=36, sound="kick")})
-    assert "Could not set the pad colors: the controller does not answer" in caplog.text
+    with monkeypatch.context() as unplugged:
+        unplugged.setattr(starrypad, "receive", fail)
+        pads.show({4: RED})
+        pads.show({4: BLUE})
+        assert caplog.text.count("Could not set the pad colors: unplugged") == 1
+    assert starrypad.open == 0
+    pads.connect({4: RED})
+    assert starrypad.color(4) == RED
+    pads.close()
+    assert starrypad.color(4) == CYAN  # as it was before the first connection

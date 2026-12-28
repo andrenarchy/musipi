@@ -7,26 +7,28 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from musipi import lights, sounds
+from musipi import sounds
 from musipi.audio import AudioError, AudioInput, AudioOutput
 from musipi.config import Config, Pad
 from musipi.engine import Engine
-from musipi.looper import Looper
+from musipi.lights import Color, Lights
+from musipi.looper import Looper, State
 from musipi.midi import MidiInput, note_off, note_on
 from musipi.sampling import Sampler
 
 log = logging.getLogger(__name__)
 
-# Red, green and blue.
-ACTION_COLORS: dict[str, lights.Color] = {
-    "volume": (0, 160, 160),
-    "record": (250, 0, 0),
-    "mic": (250, 0, 120),
-    "stop": (250, 160, 0),
-    "volume-down": (0, 40, 40),
-    "volume-up": (0, 250, 250),
-}
-DRUM_COLOR: lights.Color = (90, 0, 250)
+OFF: Color = (0, 0, 0)
+WHITE: Color = (250, 250, 250)
+RED: Color = (250, 0, 0)
+DARK_RED: Color = (40, 0, 0)
+ORANGE: Color = (250, 80, 0)
+YELLOW: Color = (250, 220, 0)
+GREEN: Color = (0, 250, 0)
+CYAN: Color = (0, 160, 160)
+DARK_CYAN: Color = (0, 30, 30)
+VIOLET: Color = (90, 0, 250)
+PINK: Color = (250, 0, 120)
 
 VOLUME_STEP = 0.05
 TICK_SECONDS = 0.02
@@ -34,6 +36,10 @@ POLL_SECONDS = 0.5
 
 # Holding the stop pad for this long deletes the loop.
 HOLD_SECONDS = 1.0
+
+BLINK_SECONDS = 0.5  # on and off once
+FLASH_SECONDS = 0.1  # at the start of the loop
+RESULT_SECONDS = 0.8  # for showing what became of a recording
 
 
 class PadController:
@@ -51,7 +57,8 @@ class PadController:
         self._numbers = {pad.note: number for number, pad in pads.items()}
         self._sounds = dict(pad_sounds)
         self._sampler = sampler
-        self._sampling = False
+        self._sampling: int | None = None  # the pad that is being recorded onto
+        self._results: dict[int, tuple[Color, float]] = {}  # to show on pads, and until when
         self._replaced: list[tuple[int, Pad, np.ndarray | None]] = []  # by samples, for undo
         self._held: dict[str, float] = {}  # actions of the pads held down, and since when
 
@@ -72,9 +79,9 @@ class PadController:
             self._press(pad.action)
         elif "volume" in self._held:
             self._set_volume(self._level(number))
-        elif "mic" in self._held and self._sampler is not None and not self._sampling:
-            self._sampling = True
-            self._sampler.start(number)
+        elif self._ready_to_sample():
+            if self._sampler.start(number):
+                self._sampling = number
         elif number in self._sounds:
             gain = pad.gain * (velocity / 127) ** 1.5
             self._engine.trigger(self._sounds[number], gain, pad.choke)
@@ -85,6 +92,8 @@ class PadController:
         if pressed is not None and time.monotonic() - pressed >= HOLD_SECONDS:
             self._held.pop("stop", None)
             self._engine.delete_loop()
+        if self._sampling is not None and self._sampler.full:
+            self._finish_sampling()
 
     def reset(self) -> None:
         """Forget which pads are held, because a new controller doesn't tell about their release."""
@@ -99,9 +108,9 @@ class PadController:
                 self._set_volume(self._engine.volume + VOLUME_STEP)
             case "record":
                 self._engine.record()
-            case "mic" if self._sampler is None:
+            case "mic" if not self._microphone_connected():
                 log.info("There is no microphone. Connect one and restart musipi")
-            case "stop" if self._sampling:
+            case "stop" if self._sampling is not None:
                 self._cancel_sampling()
                 return  # the loop must not be deleted if stop is held for longer
             case "stop" if "mic" in self._held and self._sampler is not None:
@@ -116,13 +125,23 @@ class PadController:
 
     def _release(self, action: str) -> None:
         self._held.pop(action, None)
-        if action == "mic" and self._sampling:
-            self._sampling = False
-            self._sampler.finish(self._use_sample)
+        if action == "mic":
+            self._finish_sampling()
+
+    def _ready_to_sample(self) -> bool:
+        return "mic" in self._held and self._sampling is None and self._microphone_connected()
+
+    def _microphone_connected(self) -> bool:
+        return self._sampler is not None and self._sampler.available
+
+    def _finish_sampling(self) -> None:
+        if self._sampling is not None:
+            self._sampling = None
+            self._sampler.finish(self._use_sample, self._show_result)
 
     def _cancel_sampling(self) -> None:
-        if self._sampling:
-            self._sampling = False
+        if self._sampling is not None:
+            self._sampling = None
             self._sampler.cancel()
 
     def _set_volume(self, volume: float) -> None:
@@ -134,7 +153,57 @@ class PadController:
         drums = sorted(other for other, pad in self._pads.items() if pad.action is None)
         return (drums.index(number) + 1) / len(drums)
 
+    def colors(self) -> dict[int, Color]:
+        """What the pads look like at the moment, by note."""
+        return {pad.note: self._color(number, pad) for number, pad in self._pads.items()}
+
+    def _color(self, number: int, pad: Pad) -> Color:
+        now, state = time.monotonic(), self._engine.looper.state
+        match pad.action:
+            case None:
+                return self._drum_color(number, now)
+            case "record" if state is State.READY:
+                return RED if now % BLINK_SECONDS < BLINK_SECONDS / 2 else OFF
+            case "record" if state is State.RECORDING:
+                return RED
+            case "record" if state is State.ADDING:
+                return YELLOW
+            case "record":
+                return DARK_RED
+            case "mic":
+                return DARK_RED if self._microphone_connected() else OFF
+            case "stop" if state is State.EMPTY:
+                return OFF
+            case "stop" if state is State.STOPPED:
+                return GREEN
+            case "stop":
+                return WHITE if self._loop_has_just_started() else ORANGE
+            case "volume-down":
+                return DARK_CYAN
+            case _:
+                return CYAN
+
+    def _drum_color(self, number: int, now: float) -> Color:
+        result, until = self._results.get(number, (OFF, 0.0))
+        if number == self._sampling:
+            return RED
+        if "volume" in self._held:
+            return CYAN if self._level(number) <= self._engine.volume + 0.001 else DARK_CYAN
+        if now < until:
+            return result
+        return PINK if self._ready_to_sample() else VIOLET
+
+    def _loop_has_just_started(self) -> bool:
+        looper = self._engine.looper
+        if looper.state not in (State.PLAYING, State.ADDING):
+            return False
+        flash = min(FLASH_SECONDS * self._engine.samplerate, looper.length / 4)
+        return looper.position < flash
+
     # Called by the sampler, one after the other
+
+    def _show_result(self, number: int, saved: bool) -> None:
+        self._results[number] = GREEN if saved else ORANGE, time.monotonic() + RESULT_SECONDS
 
     def _use_sample(self, number: int, name: str, sound: np.ndarray) -> None:
         self._replaced.append((number, self._pads[number], self._sounds.get(number)))
@@ -151,6 +220,7 @@ class PadController:
             del self._sounds[number]
         else:
             self._sounds[number] = sound
+        self._show_result(number, True)
         return number, pad
 
 
@@ -171,24 +241,16 @@ def load_sounds(config: Config) -> dict[int, np.ndarray]:
     return loaded
 
 
-def light_pads(pads: Mapping[int, Pad]) -> None:
-    """Show by color what the pads do, if the controller supports it."""
-    colors = {pad.note: ACTION_COLORS.get(pad.action, DRUM_COLOR) for pad in pads.values()}
-    try:
-        lights.set_colors(colors)
-    except lights.LightsError as error:
-        log.warning("Could not set the pad colors: %s", error)
-
-
 def run(config: Config) -> None:
     """Play until interrupted. Raises AudioError if the audio output goes away."""
     engine = Engine(config.audio.samplerate, config.audio.volume)
     sampler = _open_sampler(config)
     controller = PadController(engine, config.pads, load_sounds(config), sampler)
+    lights = Lights()
 
     def on_connect() -> None:
         controller.reset()
-        light_pads(config.pads)
+        lights.connect(controller.colors())
 
     midi = MidiInput(config.midi.device, controller.handle, on_connect)
     # Exempt everything loaded so far from garbage collection to keep its pauses short.
@@ -196,9 +258,10 @@ def run(config: Config) -> None:
     gc.freeze()
     try:
         with AudioOutput(config.audio, engine) as output:
-            _supervise(output, midi, controller, engine.looper)
+            _supervise(output, midi, controller, lights, engine.looper)
     finally:
         midi.close()
+        lights.close()
         if sampler is not None:
             sampler.close()
 
@@ -212,11 +275,17 @@ def _open_sampler(config: Config) -> Sampler | None:
 
 
 def _supervise(
-    output: AudioOutput, midi: MidiInput, controller: PadController, looper: Looper
+    output: AudioOutput,
+    midi: MidiInput,
+    controller: PadController,
+    lights: Lights,
+    looper: Looper,
 ) -> None:
     underruns, realtime, loop, next_poll = 0, None, looper.state, 0.0
     while output.active:
         controller.tick()
+        if midi.port is not None:
+            lights.show(controller.colors())
         if looper.state is not loop:
             loop = looper.state
             log.info("Loop: %s", loop.value)

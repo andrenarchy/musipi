@@ -1,9 +1,11 @@
+import itertools
+
 import numpy as np
 import pytest
 
 from musipi import app, config
 from musipi.app import PadController
-from musipi.config import Pad
+from musipi.config import ACTIONS, Pad
 from musipi.engine import Engine
 from musipi.looper import State
 
@@ -162,18 +164,21 @@ def test_drum_pads_are_a_level_bar_while_volume_is_held(pads, engine):
 
 
 class FakeSampler:
+    available, full = True, False
+
     def __init__(self):
         self.events = []
 
     def start(self, number):
         self.events.append(number)
+        return True
 
     def cancel(self):
         self.events.append("cancel")
 
-    def finish(self, use):
+    def finish(self, use, report):
         self.events.append("finish")
-        self.use = use
+        self.use, self.report = use, report
 
     def undo(self, restore):
         self.events.append("undo")
@@ -250,6 +255,101 @@ def test_without_a_microphone_every_hit_is_played(pads, engine):
     assert len(engine.voices) == 1
     pads.tap(STOP)
     assert [voice for voice in engine.voices if voice.faded is None] == []
+
+
+def test_long_recordings_end_by_themselves(pads, sampler):
+    pads.press(MIC)
+    pads.tap(SNARE)
+    pads.wait(29)
+    assert sampler.events == [2]
+    sampler.full = True
+    pads.wait(1)
+    pads.release(MIC)
+    assert sampler.events == [2, "finish"]
+
+
+def lit(pads, *notes):
+    """The names of the colors that pads have now."""
+    names = {getattr(app, name): name for name in app.__dict__ if name.isupper() and name != "PADS"}
+    colors = pads.controller.colors()
+    shown = [names[colors[note]] for note in notes]
+    return shown[0] if len(shown) == 1 else shown
+
+
+def test_record_and_stop_show_the_state_of_the_loop(pads):
+    assert lit(pads, RECORD, STOP) == ["DARK_RED", "OFF"]
+    pads.tap(RECORD)
+    blinking = []
+    for _ in range(4):
+        blinking.append(lit(pads, RECORD))
+        pads.wait(0.25)
+    assert blinking == ["RED", "OFF"] * 2
+    pads.tap(KICK)
+    assert lit(pads, RECORD, STOP) == ["RED", "ORANGE"]
+    for _ in range(100):
+        pads.render()
+    pads.tap(RECORD)
+    assert lit(pads, RECORD, STOP) == ["DARK_RED", "WHITE"]  # a flash at the start of the loop
+    flashes = []
+    for _ in range(300):
+        pads.render()
+        flashes.append(lit(pads, STOP) == "WHITE")
+    assert 2 <= sum(a != b for a, b in itertools.pairwise(flashes)) <= 6
+    assert 0.1 < np.mean(flashes) < 0.25
+    pads.tap(RECORD)
+    assert lit(pads, RECORD) == "YELLOW"
+    pads.tap(STOP)
+    assert lit(pads, RECORD, STOP) == ["DARK_RED", "GREEN"]
+    pads.press(STOP)
+    pads.wait(1.1)
+    assert lit(pads, RECORD, STOP) == ["DARK_RED", "OFF"]
+
+
+def test_drums_show_what_happens_with_the_microphone(pads, sampler):
+    drums = KICK, SNARE, SILENT
+    assert lit(pads, MIC, *drums) == ["DARK_RED", "VIOLET", "VIOLET", "VIOLET"]
+    pads.press(MIC)
+    assert lit(pads, *drums) == ["PINK"] * 3
+    pads.tap(SNARE)
+    assert lit(pads, *drums) == ["VIOLET", "RED", "VIOLET"]
+    pads.release(MIC)
+    assert lit(pads, SNARE) == "VIOLET"
+    for saved, color in ((True, "GREEN"), (False, "ORANGE")):
+        sampler.report(2, saved)
+        assert lit(pads, *drums) == ["VIOLET", color, "VIOLET"]
+        pads.wait(1)
+        assert lit(pads, SNARE) == "VIOLET"
+    sampler.report(2, True)
+    pads.press(MIC)
+    pads.tap(SNARE)  # recording again shows immediately
+    assert lit(pads, SNARE) == "RED"
+
+
+def test_nothing_promises_a_recording_without_a_microphone(pads, sampler):
+    sampler.available = False
+    pads.press(MIC)
+    assert lit(pads, MIC, KICK) == ["OFF", "VIOLET"]
+    pads.tap(KICK)
+    assert sampler.events == []
+    pads.controller = PadController(pads.controller._engine, PADS, SOUNDS)
+    pads.press(MIC)
+    assert lit(pads, MIC, KICK) == ["OFF", "VIOLET"]
+
+
+def test_drums_show_the_volume_while_it_is_changed(pads):
+    pads.press(VOLUME)
+    pads.tap(SNARE)
+    assert lit(pads, KICK, SNARE, SILENT) == ["CYAN", "CYAN", "DARK_CYAN"]
+    pads.tap(SILENT)
+    assert lit(pads, KICK, SNARE, SILENT) == ["CYAN"] * 3
+    pads.release(VOLUME)
+    assert lit(pads, KICK, SNARE, SILENT) == ["VIOLET"] * 3
+
+
+def test_every_action_has_a_color(engine):
+    actions = {number: Pad(note=number, action=a) for number, a in enumerate(ACTIONS)}
+    colors = PadController(engine, actions, {}).colors()
+    assert len(colors) == len(ACTIONS)
 
 
 def test_reconnecting_forgets_which_pads_are_held(pads, sampler):

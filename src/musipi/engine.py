@@ -32,6 +32,7 @@ class Voice:
 
 class Engine:
     def __init__(self, samplerate: int = 48000, volume: float = 0.7, max_voices: int = 32) -> None:
+        self.samplerate = samplerate
         self.volume = volume
         self.max_voices = max_voices
         self.voices: list[Voice] = []
