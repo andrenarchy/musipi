@@ -8,13 +8,15 @@ separately. Donner doesn't document how, but others have worked it out:
 - [smc-pad](https://github.com/spectalive/smc-pad) found the same message format in the M-VAVE SMC-PAD,
   a related controller, by taking the manufacturer's software apart.
 
-**Not yet tested with musipi.** To try it, connect the controller and run this in the repository:
+**Not yet confirmed with firmware 001**, which is what musipi is developed with. Reading and writing the
+settings works there, but no pad has been seen to change its color. To try it, connect the controller
+and run this in the repository:
 
 ```bash
 uv run tools/check_pad_lights.py
 ```
 
-It shows a rainbow on the pads until you press Enter, then restores the original colors.
+After you hit a pad, it shows a rainbow until you press Enter, then restores the original colors.
 
 ## Protocol
 
@@ -41,16 +43,32 @@ lowest bits first, and cut into pieces of 7 bits between `F0` and `F7`.
 | `23`    | area (1), address (4), size (3)          | Read; the answer repeats this, then the content |
 | `22`    | area (1), address (4), size (3), content | Write                                           |
 
-- **Area 4** is the status, 12 bytes. Byte 7 is the active preset (0 to 3), bytes 8 to 11 are the
-  active bank (0 to 6) of each preset.
-- **Area 5** holds the presets. The color of a pad is 3 bytes (red, green, blue) at
-  `preset * 4723 + bank * 672 + pad * 42 + 5`, where preset, bank and pad count from 0 and pad 0 is at
-  the bottom left. The other project only uses the first preset and bank. The rest of the formula is
-  derived from its code, and matches the one example it gives for another preset:
+- **Area 4** is the status, 12 bytes. In firmware 010, byte 7 is the active preset (0 to 3) and bytes 8
+  to 11 are the active bank (0 to 6) of each preset. This is not confirmed for firmware 001.
+- **Area 5** holds the presets, starting with the first one. Each consists of banks of 16 pads (7 banks
+  in firmware 010), beginning at the bottom left. The settings of a pad start like this:
+
+| Byte   | Content                                |
+| ------ | -------------------------------------- |
+| 0      | Unknown                                |
+| 1      | MIDI channel, counted from 0           |
+| 2      | Note                                   |
+| 3 to 4 | `00 7F`, maybe the range of velocities |
+| 5 to 7 | Color: red, green, blue                |
+| 8      | Unknown, `FF`                          |
+
+How many bytes belong to each pad depends on the firmware:
+
+| Firmware           | Bytes per pad | Known from                                          |
+| ------------------ | ------------- | --------------------------------------------------- |
+| Starrypad Mini 001 | 26            | Reading the settings; the SMC-PAD has the same size |
+| Starrypad Mini 010 | 42            | The code of companion-surface-starrypad-mini        |
+
+So in the first preset, the color of a pad is at `(bank * 16 + pad) * size + 5`, counting from 0. Setting
+the first pad of the first bank to red:
 
 ```
-Pad 13 in preset 3, bank 3, red:
-F0 00 32 09 59 00 00 40 02 23 58 00 00 30 00 00 00 7F 01 00 48 0A F7
+F0 00 32 09 59 00 00 40 02 05 00 00 00 30 00 00 00 7F 01 00 18 0F F7
 ```
 
 ## What to look out for
@@ -59,11 +77,12 @@ F0 00 32 09 59 00 00 40 02 23 58 00 00 30 00 00 00 7F 01 00 48 0A F7
   project.
 - The SMC-PAD ignored colors until the software had asked for its name and read its settings. The test
   script does both first.
+- With the wrong number of bytes per pad, a color ends up in other settings, such as the note of a pad.
+  Check that channels and notes make sense before writing anything.
 - The controller lights up a pad in white by itself while it is hit.
 - The manufacturer's software has a separate command for saving, so changing colors probably doesn't
   wear out the controller's memory. This is known from the SMC-PAD only.
-- The address only applies to the active preset and bank, so both have to be read again when they are
-  changed on the controller.
+- A color only shows while its preset and bank are active. The note of a hit tells which bank that is.
 
 ## Use in musipi
 
