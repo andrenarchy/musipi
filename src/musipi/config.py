@@ -1,21 +1,28 @@
 """Reading and editing the TOML configuration file."""
 
 import os
+import threading
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import tomlkit
 
-from musipi import MusipiError
-from musipi.sounds import BUILTIN
+from musipi import MusipiError, sounds
 
-ACTIONS = ("volume-down", "volume-up", "stop", "record")
+ACTIONS = ("volume", "record", "mic", "stop", "volume-down", "volume-up")
 PAD_NUMBERS = range(1, 17)
 BUILTIN_KIT = "builtin"
+
+# The folder next to the configuration for what is recorded onto pads.
+SAMPLES = "samples"
+
+# Edits can come from several threads.
+_editing = threading.Lock()
 
 
 class ConfigError(MusipiError):
@@ -29,6 +36,7 @@ class Pad:
     action: str | None = None
     gain: float = 1.0
     choke: str | None = None
+    original: "Pad | None" = None  # what it was before something was recorded onto it
 
     def __post_init__(self) -> None:
         if type(self.note) is not int or not 0 <= self.note <= 127:
@@ -77,12 +85,18 @@ class Config:
 
     def sound_path(self, sound: str) -> Path | None:
         """The file to play for a sound, or None for the built-in one."""
-        if sound not in BUILTIN:
+        if sound not in sounds.BUILTIN:
             return self.folder / Path(sound).expanduser()
         if self.sounds.kit == BUILTIN_KIT:
             return None
         path = self.folder / Path(self.sounds.kit).expanduser() / f"{sound}.wav"
         return path if path.exists() else None
+
+    def load_sound(self, sound: str) -> np.ndarray:
+        path = self.sound_path(sound)
+        if path is None:
+            return sounds.synthesize(sound, self.audio.samplerate)
+        return sounds.load(path, self.audio.samplerate)
 
 
 def default_path() -> Path:
@@ -94,8 +108,7 @@ def load(path: Path) -> Config:
     """Read the configuration, creating the file with defaults if it doesn't exist."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        default = resources.files("musipi").joinpath("default_config.toml")
-        path.write_text(default.read_text(encoding="utf-8"), encoding="utf-8")
+        path.write_text(_default(), encoding="utf-8")
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         return Config(
@@ -107,6 +120,10 @@ def load(path: Path) -> Config:
         )
     except (tomllib.TOMLDecodeError, ConfigError) as error:
         raise ConfigError(f"{path}: {error}") from error
+
+
+def _default() -> str:
+    return resources.files("musipi").joinpath("default_config.toml").read_text(encoding="utf-8")
 
 
 def _section[T](kind: Callable[..., T], data: dict[str, Any], name: str) -> T:
@@ -123,7 +140,10 @@ def _pads(data: dict[str, Any]) -> dict[int, Pad]:
         if key not in map(str, PAD_NUMBERS):
             raise ConfigError(f"pad {key}: pads are numbered from 1 to 16")
         try:
-            pad = Pad(**value)
+            pad = _pad(**value)
+            if pad.original is None and (pad.sound or "").startswith(f"{SAMPLES}/"):
+                # Recorded by an older version, which didn't remember the original.
+                pad = replace(pad, original=_default_drum(key, pad.note))
         except (ConfigError, TypeError) as error:
             raise ConfigError(f"pad {key}: {error}") from error
         if pad.note in notes:
@@ -131,6 +151,16 @@ def _pads(data: dict[str, Any]) -> dict[int, Pad]:
         notes[pad.note] = key
         pads[int(key)] = pad
     return pads
+
+
+def _pad(original: dict[str, Any] | None = None, **settings: Any) -> Pad:
+    pad = Pad(**settings)
+    return pad if original is None else replace(pad, original=Pad(note=pad.note, **original))
+
+
+def _default_drum(key: str, note: int) -> Pad | None:
+    default = Pad(**tomllib.loads(_default())["pads"][key])
+    return replace(default, note=note) if default.action is None else None
 
 
 # Edits go through tomlkit, which keeps the comments in the file.
@@ -161,6 +191,39 @@ def assign(path: Path, number: int, target: str) -> None:
     _edit(path, edit)
 
 
+def use_sample(path: Path, number: int, sample: str) -> Pad:
+    """Let a pad play what was recorded onto it, and remember what it was originally."""
+
+    def edit(document: tomlkit.TOMLDocument) -> None:
+        pad = _pads(document.unwrap()["pads"])[number]
+        original = _settings(pad.original or pad)
+        del original["note"]
+        document["pads"][str(number)] = _inline(
+            note=pad.note, sound=sample, original=_inline(**original)
+        )
+
+    _edit(path, edit)
+    return load(path).pads[number]
+
+
+def restore(path: Path, number: int) -> Pad:
+    """Make a pad what it was before something was recorded onto it."""
+
+    def edit(document: tomlkit.TOMLDocument) -> None:
+        pad = _pads(document.unwrap()["pads"])[number]
+        document["pads"][str(number)] = _inline(**_settings(pad.original or pad))
+
+    _edit(path, edit)
+    return load(path).pads[number]
+
+
+def _settings(pad: Pad) -> dict[str, Any]:
+    """The settings that differ from the defaults, except for the original."""
+    values = {field.name: getattr(pad, field.name) for field in fields(Pad)}
+    defaults = {field.name: field.default for field in fields(Pad)}
+    return {k: v for k, v in values.items() if v != defaults[k] and k != "original"}
+
+
 def set_kit(path: Path, kit: str) -> None:
     def edit(document: tomlkit.TOMLDocument) -> None:
         document.setdefault("sounds", tomlkit.table())["kit"] = kit
@@ -175,10 +238,11 @@ def _inline(**values: Any) -> tomlkit.items.InlineTable:
 
 
 def _edit(path: Path, edit: Callable[[tomlkit.TOMLDocument], None]) -> None:
-    load(path)  # creates the file if needed and makes sure it is valid
-    document = tomlkit.parse(path.read_text(encoding="utf-8"))
-    edit(document)
-    # Replace the file in one step: the Pi may lose power at any time.
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(tomlkit.dumps(document), encoding="utf-8")
-    temporary.replace(path)
+    with _editing:
+        load(path)  # creates the file if needed and makes sure it is valid
+        document = tomlkit.parse(path.read_text(encoding="utf-8"))
+        edit(document)
+        # Replace the file in one step: the Pi may lose power at any time.
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(tomlkit.dumps(document), encoding="utf-8")
+        temporary.replace(path)

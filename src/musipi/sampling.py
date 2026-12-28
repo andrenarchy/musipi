@@ -4,28 +4,31 @@ import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import soundfile
 
-from musipi import config, sounds
+from musipi import config
 from musipi.audio import AudioInput
+from musipi.recording import ABOVE_NOISE, LOWEST_THRESHOLD, SILENCE, Recording
 
 log = logging.getLogger(__name__)
 
-FOLDER = "samples"
+# Gets a pad's number, its new settings and its new sound, if it has one.
+Use = Callable[[int, config.Pad, np.ndarray | None], None]
+
+# Gets a pad's number, and whether it has a new sound.
+Report = Callable[[int, bool], None]
 
 # The microphone hears the pad being hit, so the first moment is left out.
 SKIP_SECONDS = 0.1
 
-# Recordings that never get louder than this are treated as silence.
-SILENCE = 0.005
-
-# The level is measured in windows of this length. What counts as sound is several times louder
-# than the quietest windows, within these limits relative to the loudest one.
+# The level is measured in windows of this length.
 WINDOW_SECONDS = 0.005
-ABOVE_NOISE = 3
-LOWEST_THRESHOLD, HIGHEST_THRESHOLD = 0.03, 0.25
+
+# What counts as sound is never louder than this, relative to the loudest moment.
+HIGHEST_THRESHOLD = 0.25
 
 # How much is kept after the last sound, so that it can fade away.
 TAIL_SECONDS = 0.2
@@ -57,59 +60,98 @@ def trim(recording: np.ndarray, samplerate: int) -> np.ndarray | None:
 
 
 class Sampler:
-    """Records onto pads: saves the sound as a file and assigns it in the configuration."""
+    """Changes the sounds of pads, also in the configuration.
 
-    def __init__(self, audio_input: AudioInput, settings: config.Config) -> None:
+    For the loop, it only passes on what the microphone hears. Without a microphone, it can still
+    give pads their original sounds back.
+    """
+
+    def __init__(self, audio_input: AudioInput | None, settings: config.Config) -> None:
         self._input = audio_input
         self._settings = settings
         self._number = 0
         # Files are processed one after the other, without holding up the pads.
         self._worker = ThreadPoolExecutor(max_workers=1)
 
-    def start(self, number: int) -> None:
+    @property
+    def available(self) -> bool:
+        return self._input is not None and self._input.active
+
+    @property
+    def full(self) -> bool:
+        return self._input.full
+
+    def capture(self) -> Recording:
+        """Start a recording for the loop."""
+        return self._input.capture()
+
+    def start(self, number: int) -> bool:
+        """Start recording. Returns whether that was possible."""
         self._number = number
-        if self._input.start():
+        started = self._input.start()
+        if started:
             log.info("Pad %d: recording", number)
         else:
             log.warning("Pad %d: the microphone is gone, reconnect it and restart musipi", number)
+        return started
 
     def cancel(self) -> None:
         self._input.stop()
         log.info("Pad %d: recording cancelled", self._number)
 
-    def finish(self, use: Callable[[int, str, np.ndarray], None]) -> None:
-        """Stop recording. `use` gets the pad, the name of its new sound and the sound itself."""
+    def finish(self, use: Use, report: Report) -> None:
+        """Stop recording and save the sound."""
         recording = self._input.stop()
-        if recording is None:
-            log.info("Pad %d: nothing recorded, keeping its sound", self._number)
-        else:
-            self._worker.submit(self._process, self._number, recording, use)
+        self._submit(self._save_sample, self._number, use, report, recording)
+
+    def restore(self, number: int, use: Use, report: Report) -> None:
+        """Give a pad back what it was before something was recorded onto it."""
+        self._submit(self._restore, number, use, report)
 
     def close(self) -> None:
         """Finish saving, then stop listening."""
         self._worker.shutdown()
-        self._input.close()
+        if self._input is not None:
+            self._input.close()
 
-    def _process(
-        self, number: int, recording: np.ndarray, use: Callable[[int, str, np.ndarray], None]
+    def _submit(
+        self, change: Callable[..., bool], number: int, use: Use, report: Report, *arguments: Any
     ) -> None:
-        try:
-            sound = trim(recording, self._input.samplerate)
-            if sound is None:
-                log.info("Pad %d: heard nothing, keeping its sound", number)
-                return
-            path = self._save(sound)
-            name = path.relative_to(self._settings.folder).as_posix()
-            use(number, name, sounds.load(path, self._settings.audio.samplerate))
-            config.assign(self._settings.path, number, name)
-            seconds = len(sound) / self._input.samplerate
-            log.info("Pad %d: plays %s now (%.1f s)", number, name, seconds)
-        except Exception:
-            # Nobody looks at the result of the worker, so this is the only place to report it.
-            log.exception("Pad %d: could not save the recording", number)
+        def run() -> None:
+            changed = False
+            try:
+                changed = change(number, use, *arguments)
+            except Exception:
+                # Nobody looks at the result of the worker, so report it here.
+                log.exception("Pad %d: could not change its sound", number)
+            report(number, changed)
+
+        self._worker.submit(run)
+
+    def _save_sample(self, number: int, use: Use, recording: np.ndarray | None) -> bool:
+        sound = None if recording is None else trim(recording, self._input.samplerate)
+        if sound is None:
+            log.info("Pad %d: heard nothing, keeping its sound", number)
+            return False
+        name = self._save(sound).relative_to(self._settings.folder).as_posix()
+        pad = config.use_sample(self._settings.path, number, name)
+        use(number, pad, self._settings.load_sound(name))
+        seconds = len(sound) / self._input.samplerate
+        log.info("Pad %d: plays %s now (%.1f s)", number, name, seconds)
+        return True
+
+    def _restore(self, number: int, use: Use) -> bool:
+        original = config.load(self._settings.path).pads[number].original
+        if original is None:
+            return True  # already done, the pad was hit twice
+        # The file may be gone, so load it before changing anything.
+        sound = None if original.sound is None else self._settings.load_sound(original.sound)
+        use(number, config.restore(self._settings.path, number), sound)
+        log.info("Pad %d: plays %s again", number, original.sound or "nothing")
+        return True
 
     def _save(self, sound: np.ndarray) -> Path:
-        folder = self._settings.folder / FOLDER
+        folder = self._settings.folder / config.SAMPLES
         folder.mkdir(exist_ok=True)
         number = 1
         while (path := folder / f"sample-{number:03}.wav").exists():

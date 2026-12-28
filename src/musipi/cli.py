@@ -4,6 +4,7 @@ import argparse
 import getpass
 import logging
 import queue
+import signal
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -92,6 +93,8 @@ def _parser() -> argparse.ArgumentParser:
 def run(args: argparse.Namespace) -> None:
     from musipi import app
 
+    # The way systemd stops services. Without this, nothing would be cleaned up.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
     app.run(config.load(args.config))
 
 

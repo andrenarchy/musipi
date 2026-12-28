@@ -1,4 +1,5 @@
 import shutil
+import signal
 
 import numpy as np
 import pytest
@@ -79,7 +80,7 @@ def test_kit_rejects_broken_soundfonts(musipi, path, tmp_path):
 def test_pads_and_service(musipi, path, capsys):
     musipi("pads")
     output = capsys.readouterr().out
-    assert output.index("[volume-down]") < output.index("crash") < output.index("kick")
+    assert output.index("[volume]") < output.index("crash") < output.index("kick")
     musipi("service")
     assert f"-m musipi --config {path} run" in capsys.readouterr().out
 
@@ -97,3 +98,24 @@ def test_monitor(musipi, fake_midi, capsys):
     with pytest.raises(SystemExit) as exit_info:
         musipi("monitor")
     assert exit_info.value.code == 130
+
+
+def test_stopping_the_service_cleans_up(musipi, monkeypatch):
+    from musipi import app
+
+    events = []
+
+    def play(_config):
+        try:
+            signal.raise_signal(signal.SIGTERM)
+        finally:
+            events.append("cleaned up")
+
+    before = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(app, "run", play)
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            musipi("run")
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert (events, exit_info.value.code) == (["cleaned up"], None)
