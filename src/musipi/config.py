@@ -206,13 +206,6 @@ def use_sample(path: Path, number: int, sample: str) -> Pad:
     return load(path).pads[number]
 
 
-def set_pad(path: Path, number: int, pad: Pad) -> None:
-    def edit(document: tomlkit.TOMLDocument) -> None:
-        document["pads"][str(number)] = _inline(**_settings(pad))
-
-    _edit(path, edit)
-
-
 def restore(path: Path, number: int) -> Pad:
     """Make a pad what it was before something was recorded onto it."""
 

@@ -38,7 +38,6 @@ class Looper:
         self.layers: list[list[tuple[int, Hit | Recording]]] = []  # with their frame in the loop
         self.length = 0  # in frames, set when the first layer is complete
         self.position = 0
-        self._restarted = False  # whether the last `record` has started a stopped loop
         self._live: list[Hit] = []  # recorded in this block, so they are playing already
         self.recording: Recording | None = None  # what the microphone is adding at the moment
         self.since_full_round = math.inf  # frames since a recording has ended by itself
@@ -48,7 +47,6 @@ class Looper:
 
     def record(self) -> None:
         """Go to the next step: get ready, close the loop, start or stop adding a layer."""
-        self._restarted = self.state is State.STOPPED
         self.finish_recording()
         match self.state:
             case State.EMPTY:
@@ -145,14 +143,10 @@ class Looper:
                 self.state = State.STOPPED
 
     def undo(self) -> None:
-        """Remove the last layer. Without any layers left, the loop is gone.
-
-        The record pad is held for this, so what pressing it has started is taken back as well.
-        """
+        """Remove the last layer, even an incomplete one. Without any layers, the loop is gone."""
         if self.state is State.ADDING:
-            untouched = not self.layers[-1] and self.recording is None
             self._finish_layer()
-            self.state = State.STOPPED if untouched and self._restarted else State.PLAYING
+            self.state = State.PLAYING
         if self.layers:
             self._cancel_recordings(self.layers.pop())
         if not self.layers:

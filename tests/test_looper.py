@@ -83,7 +83,7 @@ def test_undo_removes_one_layer_at_a_time(loop):
     assert loop.state is State.EMPTY
 
 
-def test_undo_gesture_ignores_the_layer_it_just_started(loop):
+def test_undo_ignores_a_layer_without_any_hits(loop):
     # Holding record and pressing stop begins with pressing record.
     loop.record()
     play(loop, HAT, None, None, None)
@@ -177,22 +177,14 @@ def test_play_needs_a_stopped_loop(looper):
     assert looper.state is State.EMPTY
 
 
-def test_undo_takes_back_the_press_of_record_that_belongs_to_it(loop):
+def test_undo_keeps_a_stopped_loop_stopped(loop):
     loop.record()
     play(loop, HAT)
-    loop.record()
-
-    loop.record()  # pressed and held to undo
-    loop.undo()
-    assert (loop.state, len(loop.layers)) == (State.PLAYING, 1)
-
-    loop.record()
-    play(loop, HAT)
-    loop.record()
     loop.stop()
-    loop.record()
     loop.undo()
     assert (loop.state, len(loop.layers)) == (State.STOPPED, 1)
+    loop.undo()
+    assert (loop.state, len(loop.layers)) == (State.EMPTY, 0)
 
 
 @pytest.fixture
@@ -262,12 +254,20 @@ def test_stopping_the_first_recording_keeps_it(looper, voice):
     assert play(looper, None, None) == [[voice], []]
 
 
-def test_undoing_a_recording(loop, voice):
+@pytest.mark.parametrize("blocks", [1, 6])  # while it is running, and when it is complete
+def test_undoing_a_recording(loop, voice, blocks):
     loop.capture(voice)
-    play(loop, None)
-    loop.record()  # pressed and held to undo
+    play(loop, *[None] * blocks)
     loop.undo()
-    assert (loop.state, len(loop.layers), voice.cancelled) == (State.PLAYING, 1, True)
+    assert (loop.state, len(loop.layers), loop.recording) == (State.PLAYING, 1, None)
+    assert voice.cancelled
+
+
+def test_undoing_the_first_recording(looper, voice):
+    looper.capture(voice)
+    play(looper, None)
+    looper.undo()
+    assert (looper.state, looper.recording, voice.cancelled) == (State.EMPTY, None, True)
 
 
 def test_discarding_a_recording(loop, voice):

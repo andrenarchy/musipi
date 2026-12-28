@@ -24,6 +24,33 @@ PADS = {
 SOUNDS = {number: np.full((48000, 2), 0.1, dtype=np.float32) for number in (1, 2)}
 
 
+class FakeSampler:
+    full = False
+
+    def __init__(self, available=False):
+        self.available = available
+        self.events = []
+
+    def start(self, number):
+        self.events.append(number)
+        return True
+
+    def capture(self):
+        self.captured = Recording(48000, 48000)
+        return self.captured
+
+    def cancel(self):
+        self.events.append("cancel")
+
+    def finish(self, use, report):
+        self.events.append("finish")
+        self.use, self.report = use, report
+
+    def restore(self, number, use, report):
+        self.events.append(("restore", number))
+        self.use, self.report = use, report
+
+
 @pytest.fixture
 def engine():
     return Engine(volume=0.5)
@@ -31,7 +58,7 @@ def engine():
 
 @pytest.fixture
 def hit(engine):
-    controller = PadController(engine, PADS, SOUNDS)
+    controller = PadController(engine, PADS, SOUNDS, FakeSampler())
 
     def hit(note, velocity=127):
         controller.handle([0x90, note, velocity])
@@ -65,7 +92,8 @@ def test_control_pads(hit, engine):
     hit(48)
     assert engine.volume == 0.45
     assert len(hit(36)) == 1
-    assert hit(51) == []
+    hit(51)
+    assert hit(51, 0) == []  # stops when it is released
 
 
 @pytest.fixture
@@ -74,7 +102,7 @@ def pads(engine, monkeypatch):
 
     class Pads:
         now = 0.0
-        controller = PadController(engine, PADS, SOUNDS)
+        controller = PadController(engine, PADS, SOUNDS, FakeSampler())
 
         def send(self, *message):
             self.controller.handle(message)
@@ -121,34 +149,67 @@ def test_record_and_stop_pads(pads, engine):
     assert pads.tap(RECORD) is State.ADDING
 
 
-def test_holding_record_and_pressing_stop_undoes(pads, engine):
-    for note in (RECORD, KICK, RECORD, RECORD, KICK, RECORD):
-        pads.tap(note)
-    pads.press(RECORD)
-    pads.press(STOP)
-    pads.wait(5)  # holding stop for long must not delete the loop here
-    pads.release(STOP)
-    assert pads.release(RECORD) is State.PLAYING
-    assert len(engine.looper.layers) == 1
-    assert pads.tap(STOP) is State.STOPPED  # record is not held any more
+LOOP = RECORD, KICK, RECORD
 
 
-@pytest.mark.parametrize("taps", [0, 1])  # while the loop is playing, and while it is stopped
-def test_holding_stop_deletes_the_loop(pads, taps):
-    for note in (RECORD, KICK, RECORD) + (STOP,) * taps:
+def test_the_loop_goes_on_until_stop_is_released(pads):
+    for note in LOOP:
         pads.tap(note)
     pads.press(STOP)
-    assert pads.wait(0.9) is not State.EMPTY
-    assert pads.wait(0.2) is State.EMPTY  # without letting go
+    assert pads.wait(0.9) is State.PLAYING
+    assert pads.release(STOP) is State.STOPPED
+    pads.press(STOP)
+    pads.wait(1.1)
+    assert pads.release(STOP) is State.STOPPED  # held for too long, but nothing was undone
+
+
+def test_stop_ends_the_first_layer_immediately(pads, engine):
     pads.tap(RECORD)
-    assert pads.wait(5) is State.READY
+    pads.tap(KICK)
+    assert pads.press(STOP) is State.STOPPED  # the length of the loop depends on it
+    assert pads.release(STOP) is State.STOPPED
+    pads.press(STOP)
+    pads.wait(5)
+    pads.tap(RECORD)
+    assert pads.press(STOP) is State.EMPTY
+    assert pads.release(STOP) is State.EMPTY
+
+
+@pytest.mark.parametrize("button", [RECORD, MIC])
+def test_holding_stop_and_hitting_record_or_mic_removes_layers(pads, engine, button):
+    for note in LOOP + (RECORD, KICK, RECORD) * 2:
+        pads.tap(note)
+    pads.press(STOP)
+    pads.wait(1)
+    for layers in (2, 1):
+        assert pads.tap(button) is State.PLAYING
+        assert len(engine.looper.layers) == layers
+    assert pads.wait(10) is State.PLAYING  # the loop isn't deleted after undoing something
+    assert pads.release(STOP) is State.PLAYING
+    pads.press(STOP)
+    pads.wait(1)
+    assert pads.tap(button) is State.EMPTY
+    assert pads.tap(button) is State.EMPTY  # doesn't start recording either
+    pads.release(STOP)
+    assert pads.tap(RECORD) is State.READY
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_holding_stop_deletes_the_loop(pads, stopped):
+    for note in LOOP + (STOP,) * stopped:
+        pads.tap(note)
+    pads.press(STOP)
+    assert pads.wait(4.9) is (State.STOPPED if stopped else State.PLAYING)
+    assert pads.wait(0.2) is State.EMPTY  # without letting go
+    assert pads.tap(RECORD) is State.READY
+    assert pads.release(STOP) is State.READY
 
 
 def test_velocity_zero_is_a_release(pads):
     for note in (RECORD, KICK, RECORD):
         pads.tap(note)
     pads.press(STOP)
-    pads.send(0x99, STOP, 0)
+    assert pads.send(0x99, STOP, 0) is State.STOPPED
     assert pads.wait(5) is State.STOPPED
 
 
@@ -164,40 +225,15 @@ def test_drum_pads_are_a_level_bar_while_volume_is_held(pads, engine):
     assert (engine.volume, len(engine.voices)) == (0.667, 1)
 
 
-class FakeSampler:
-    available, full = True, False
-
-    def __init__(self):
-        self.events = []
-
-    def start(self, number):
-        self.events.append(number)
-        return True
-
-    def capture(self):
-        self.captured = Recording(48000, 48000)
-        return self.captured
-
-    def cancel(self):
-        self.events.append("cancel")
-
-    def finish(self, use, report):
-        self.events.append("finish")
-        self.use, self.report = use, report
-
-    def undo(self, restore):
-        self.events.append("undo")
-        self.restored = restore()
-
-
 @pytest.fixture
 def sampler(pads, engine):
-    sampler = FakeSampler()
+    sampler = FakeSampler(available=True)
     pads.controller = PadController(engine, PADS, SOUNDS, sampler)
     return sampler
 
 
 NEW = np.full((48000, 2), 0.2, dtype=np.float32)
+SAMPLED = Pad(note=37, sound="samples/sample-001.wav", original=PADS[2])
 
 
 def test_holding_mic_and_hitting_a_pad_samples(pads, engine, sampler):
@@ -209,29 +245,38 @@ def test_holding_mic_and_hitting_a_pad_samples(pads, engine, sampler):
     pads.release(MIC)
     assert sampler.events == [2, "finish"]
 
-    sampler.use(2, "samples/sample-001.wav", NEW)
+    sampler.use(2, SAMPLED, NEW)
     pads.press(SNARE)
     hit = engine.voices[-1].hit
     assert (hit.sound is NEW, hit.choke) == (True, None)
     assert hit.gain > 0.5  # the old gain is gone, too
 
 
-def test_samples_can_be_undone_one_by_one(pads, engine, sampler):
-    for number, name in ((2, "a.wav"), (2, "b.wav"), (3, "c.wav")):
-        pads.controller._use_sample(number, name, NEW)
-    restored = []
-    for _ in range(4):
-        pads.press(MIC)
-        pads.press(STOP)
-        pads.wait(5)  # the loop is not deleted
-        pads.release(STOP)
-        pads.release(MIC)
-        restored.append(sampler.restored)
-    assert restored == [(3, PADS[3]), (2, Pad(note=37, sound="a.wav")), (2, PADS[2]), None]
-    pads.tap(SILENT)
-    assert engine.voices == []
+def test_holding_stop_and_hitting_a_pad_restores_it(pads, engine):
+    sampler = FakeSampler()  # without a microphone
+    controller = PadController(engine, PADS | {2: SAMPLED}, SOUNDS | {2: NEW}, sampler)
+    pads.controller = controller
+    for note in LOOP:
+        pads.tap(note)
+    pads.press(STOP)
+    pads.wait(0.5)
+    pads.tap(SNARE)  # too early, so it is just a hit
+    assert [voice.hit.sound is NEW for voice in engine.voices].count(True) == 1
+    assert sampler.events == []
+    pads.wait(0.5)
+    for note in (KICK, SNARE):  # there is nothing to restore for the first one
+        pads.tap(note)
+    assert sampler.events == [("restore", 2)]
+    sampler.use(2, PADS[2], SOUNDS[2])
+    pads.tap(SNARE)
+    assert sampler.events == [("restore", 2)]
+    assert pads.wait(9) is State.PLAYING
+    pads.release(STOP)
     pads.press(SNARE)
     assert engine.voices[-1].hit.sound is SOUNDS[2]
+    sampler.use(2, Pad(note=37), None)  # the original can also be a pad without a sound
+    pads.press(SNARE)
+    assert [voice.hit.sound is SOUNDS[2] for voice in engine.voices].count(True) == 1
 
 
 def test_sampling_leaves_the_loop_alone(pads, engine, sampler):
@@ -304,16 +349,15 @@ def test_silence_does_not_become_a_layer(pads, engine, sampler):
     assert len(engine.looper.layers) == 1
 
 
-@pytest.mark.parametrize("other", [SNARE, STOP])  # sampling onto a pad, and undoing that
 @pytest.mark.parametrize("loop", [(), (RECORD, KICK, RECORD), (RECORD, KICK, RECORD, STOP)])
-def test_holding_mic_for_something_else_does_not_touch_the_loop(pads, engine, sampler, loop, other):
+def test_holding_mic_for_sampling_does_not_touch_the_loop(pads, engine, sampler, loop):
     for note in loop:
         pads.tap(note)
     before = engine.looper.state
     pads.press(MIC)
     if before is State.STOPPED:
         assert engine.looper.state is State.STOPPED  # silence is needed for sampling
-    assert pads.tap(other) is before
+    assert pads.tap(SNARE) is before
     pads.release(MIC)
     assert pads.wait(5) is before
     assert len(engine.looper.layers) == (1 if loop else 0)
@@ -383,8 +427,45 @@ def test_record_and_stop_show_the_state_of_the_loop(pads):
     pads.tap(STOP)
     assert lit(pads, RECORD, STOP) == ["DARK_RED", "GREEN"]
     pads.press(STOP)
-    pads.wait(1.1)
+    pads.wait(5.1)
     assert lit(pads, RECORD, STOP) == ["DARK_RED", "OFF"]
+
+
+def test_pads_show_what_can_be_undone(pads, engine):
+    sampler = FakeSampler(available=True)
+    controller = PadController(engine, PADS | {2: SAMPLED}, SOUNDS | {2: NEW}, sampler)
+    pads.controller = controller
+    everything = KICK, SNARE, RECORD, MIC, VOLUME
+    for note in LOOP:
+        pads.tap(note)
+    pads.press(STOP)
+    pads.wait(0.9)
+    normal = ["VIOLET", "VIOLET", "DARK_RED", "DARK_RED", "CYAN"]
+    assert lit(pads, *everything) == normal
+    pads.wait(0.1)
+    assert lit(pads, *everything) == ["OFF", "PINK", "PINK", "PINK", "OFF"]
+    pads.wait(2.0)
+    assert lit(pads, *everything) == ["RED"] * 5  # a warning
+    pads.wait(0.25)
+    assert lit(pads, *everything) == ["OFF"] * 5
+    pads.tap(RECORD)
+    assert lit(pads, *everything) == ["OFF", "PINK", "GREEN", "OFF", "OFF"]
+    pads.tap(SNARE)
+    sampler.use(2, PADS[2], SOUNDS[2])
+    sampler.report(2, True)
+    assert lit(pads, SNARE) == "GREEN"
+    pads.wait(1)
+    assert lit(pads, *everything) == ["OFF"] * 5  # nothing is left
+    pads.release(STOP)
+    assert lit(pads, *everything) == normal
+
+
+def test_no_warning_without_a_loop(pads):
+    pads.press(STOP)
+    pads.wait(3)
+    assert lit(pads, KICK, RECORD) == ["OFF", "OFF"]
+    pads.wait(2)
+    assert lit(pads, KICK, RECORD) == ["VIOLET", "DARK_RED"]
 
 
 def test_drums_show_what_happens_with_the_microphone(pads, sampler):
@@ -415,9 +496,6 @@ def test_nothing_promises_a_recording_without_a_microphone(pads, sampler):
     assert lit(pads, MIC, KICK) == ["OFF", "VIOLET"]
     pads.tap(KICK)
     assert sampler.events == []
-    pads.controller = PadController(pads.controller._engine, PADS, SOUNDS)
-    pads.press(MIC)
-    assert lit(pads, MIC, KICK) == ["OFF", "VIOLET"]
 
 
 def test_drums_show_the_volume_while_it_is_changed(pads):
@@ -432,7 +510,7 @@ def test_drums_show_the_volume_while_it_is_changed(pads):
 
 def test_every_action_has_a_color(engine):
     actions = {number: Pad(note=number, action=a) for number, a in enumerate(ACTIONS)}
-    colors = PadController(engine, actions, {}).colors()
+    colors = PadController(engine, actions, {}, FakeSampler()).colors()
     assert len(colors) == len(ACTIONS)
 
 

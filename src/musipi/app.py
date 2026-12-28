@@ -7,7 +7,6 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from musipi import sounds
 from musipi.audio import AudioError, AudioInput, AudioOutput
 from musipi.config import Config, Pad
 from musipi.engine import Engine
@@ -38,8 +37,11 @@ VOLUME_STEP = 0.05
 TICK_SECONDS = 0.02
 POLL_SECONDS = 0.5
 
-# Holding the stop pad for this long deletes the loop.
-HOLD_SECONDS = 1.0
+# After holding the stop pad for this long, other pads undo things, then a warning is shown, and
+# finally the loop is deleted.
+UNDO_SECONDS = 1.0
+WARNING_SECONDS = 3.0
+DELETE_SECONDS = 5.0
 
 # Tapping the mic pad to end a recording has no effect if the round has just ended by itself.
 GRACE_SECONDS = 0.5
@@ -60,7 +62,7 @@ class PadController:
         engine: Engine,
         pads: Mapping[int, Pad],
         pad_sounds: Mapping[int, np.ndarray],
-        sampler: Sampler | None = None,
+        sampler: Sampler,
     ) -> None:
         self._engine = engine
         self._pads = dict(pads)
@@ -72,7 +74,8 @@ class PadController:
         self._recordings: list[Recording] = []  # for the loop, until they are done
         self._just_started: Recording | None = None  # by the mic pad that is still held
         self._start_on_release = False
-        self._replaced: list[tuple[int, Pad, np.ndarray | None]] = []  # by samples, for undo
+        self._stop_on_release = False
+        self._undone = False  # whether something was undone since the stop pad is held
         self._held: dict[str, float] = {}  # actions of the pads held down, and since when
 
     def handle(self, message: Sequence[int]) -> None:
@@ -88,7 +91,9 @@ class PadController:
             return
         number = self._numbers[note]
         pad = self._pads[number]
-        if pad.action is not None:
+        if self._ready_to_undo():
+            self._undo(number, pad)
+        elif pad.action is not None:
             self._press(pad.action)
         elif "volume" in self._held:
             self._set_volume(self._level(number))
@@ -102,8 +107,7 @@ class PadController:
 
     def tick(self) -> None:
         """Do what depends on how long a pad is held. Has to be called regularly."""
-        pressed = self._held.get("stop")
-        if pressed is not None and time.monotonic() - pressed >= HOLD_SECONDS:
+        if self._held_for("stop") >= DELETE_SECONDS and not self._undone:
             self._held.pop("stop", None)
             self._engine.delete_loop()
         if self._sampling is not None and self._sampler.full:
@@ -133,26 +137,52 @@ class PadController:
                 self._press_mic()
             case "stop" if self._sampling is not None:
                 self._cancel_sampling()
-                return  # the loop must not be deleted if stop is held for longer
-            case "stop" if "mic" in self._held and self._sampler is not None:
-                self._take_back_recording()
-                self._sampler.undo(self._restore_sound)
-                return
-            case "stop" if "record" in self._held:
-                self._engine.undo()
-                return
+                return  # holding stop for longer has no meaning here
             case "stop":
-                self._engine.play_or_stop()
+                self._undone = False
+                # The first layer defines the length of the loop, so it has to end right now.
+                # Otherwise, stop could also be held to undo something while the loop plays.
+                first = self._engine.looper.state in (State.READY, State.RECORDING)
+                self._stop_on_release = not first
+                if first:
+                    self._engine.play_or_stop()
         self._held[action] = time.monotonic()
 
     def _release(self, action: str) -> None:
-        pressed = self._held.pop(action, None)
+        seconds = self._held_for(action)
+        if self._held.pop(action, None) is None:
+            return
+        if action == "stop" and self._stop_on_release and seconds < UNDO_SECONDS:
+            self._engine.play_or_stop()
         if action == "mic":
             self._finish_sampling()
-            tapped = pressed is not None and time.monotonic() - pressed < TAP_SECONDS
-            if self._start_on_release and tapped:
+            if self._start_on_release and seconds < TAP_SECONDS:
                 self._start_recording()
             self._just_started, self._start_on_release = None, False
+
+    def _held_for(self, action: str) -> float:
+        """For how many seconds a pad with this action has been held, 0 if it isn't."""
+        now = time.monotonic()
+        return now - self._held.get(action, now)
+
+    def _ready_to_undo(self) -> bool:
+        return self._held_for("stop") >= UNDO_SECONDS
+
+    def _can_undo(self, pad: Pad) -> bool:
+        if pad.action in ("record", "mic"):
+            return bool(self._engine.looper.layers)
+        return pad.original is not None
+
+    def _undo(self, number: int, pad: Pad) -> None:
+        self._undone = True
+        if not self._can_undo(pad):
+            return
+        if pad.action is None:
+            self._sampler.restore(number, self._change_pad, self._show_result)
+        else:
+            log.info("Removing the last layer")
+            self._engine.undo()
+            self._show_result(number, True)
 
     def _press_mic(self) -> None:
         looper = self._engine.looper
@@ -193,12 +223,12 @@ class PadController:
         return "mic" in self._held and self._sampling is None and self._microphone_connected()
 
     def _microphone_connected(self) -> bool:
-        return self._sampler is not None and self._sampler.available
+        return self._sampler.available
 
     def _finish_sampling(self) -> None:
         if self._sampling is not None:
             self._sampling = None
-            self._sampler.finish(self._use_sample, self._show_result)
+            self._sampler.finish(self._change_pad, self._show_result)
 
     def _cancel_sampling(self) -> None:
         if self._sampling is not None:
@@ -220,12 +250,14 @@ class PadController:
 
     def _color(self, number: int, pad: Pad) -> Color:
         now, state = time.monotonic(), self._engine.looper.state
+        if self._ready_to_undo():
+            return self._undo_color(number, pad, now)
         recording = self._engine.looper.recording is not None  # from the microphone
         match pad.action:
             case None:
                 return self._drum_color(number, now)
             case "record" if state is State.READY:
-                return RED if now % BLINK_SECONDS < BLINK_SECONDS / 2 else OFF
+                return _blinking(RED, now)
             case "mic" if not self._microphone_connected():
                 return OFF
             case "record" | "mic" if recording == (pad.action == "mic") and state in ACTIVE:
@@ -251,8 +283,14 @@ class PadController:
         if "volume" in self._held:
             return CYAN if self._level(number) <= self._engine.volume + 0.001 else DARK_CYAN
         # Short taps on the mic pad have another meaning.
-        held = now - self._held.get("mic", now) >= TAP_SECONDS
-        return self._result(number, now) or (PINK if held and self._ready_to_sample() else VIOLET)
+        pink = self._held_for("mic") >= TAP_SECONDS and self._ready_to_sample()
+        return self._result(number, now) or (PINK if pink else VIOLET)
+
+    def _undo_color(self, number: int, pad: Pad, now: float) -> Color:
+        exists = self._engine.looper.state is not State.EMPTY
+        if exists and not self._undone and self._held_for("stop") >= WARNING_SECONDS:
+            return _blinking(RED, now)
+        return self._result(number, now) or (PINK if self._can_undo(pad) else OFF)
 
     def _result(self, number: int, now: float) -> Color | None:
         color, until = self._results.get(number, (OFF, 0.0))
@@ -270,23 +308,16 @@ class PadController:
     def _show_result(self, number: int, saved: bool) -> None:
         self._results[number] = GREEN if saved else ORANGE, time.monotonic() + RESULT_SECONDS
 
-    def _use_sample(self, number: int, name: str, sound: np.ndarray) -> None:
-        self._replaced.append((number, self._pads[number], self._sounds.get(number)))
-        self._sounds[number] = sound
-        self._pads[number] = Pad(note=self._pads[number].note, sound=name)
-
-    def _restore_sound(self) -> tuple[int, Pad] | None:
-        """Give the last pad that was sampled onto its previous sound back."""
-        if not self._replaced:
-            return None
-        number, pad, sound = self._replaced.pop()
-        self._pads[number] = pad
+    def _change_pad(self, number: int, pad: Pad, sound: np.ndarray | None) -> None:
         if sound is None:
-            del self._sounds[number]
+            self._sounds.pop(number, None)
         else:
             self._sounds[number] = sound
-        self._show_result(number, True)
-        return number, pad
+        self._pads[number] = pad
+
+
+def _blinking(color: Color, now: float) -> Color:
+    return color if now % BLINK_SECONDS < BLINK_SECONDS / 2 else OFF
 
 
 def load_sounds(config: Config) -> dict[int, np.ndarray]:
@@ -295,12 +326,8 @@ def load_sounds(config: Config) -> dict[int, np.ndarray]:
     for number, pad in config.pads.items():
         if pad.sound is None:
             continue
-        path = config.sound_path(pad.sound)
         try:
-            if path is None:
-                loaded[number] = sounds.synthesize(pad.sound, config.audio.samplerate)
-            else:
-                loaded[number] = sounds.load(path, config.audio.samplerate)
+            loaded[number] = config.load_sound(pad.sound)
         except (OSError, ValueError, RuntimeError) as error:
             log.error("Pad %d stays silent: %s", number, error)
     return loaded
@@ -327,16 +354,15 @@ def run(config: Config) -> None:
     finally:
         midi.close()
         lights.close()
-        if sampler is not None:
-            sampler.close()
+        sampler.close()
 
 
-def _open_sampler(config: Config) -> Sampler | None:
+def _open_sampler(config: Config) -> Sampler:
     try:
         return Sampler(AudioInput(config.audio), config)
     except AudioError as error:
         log.info("Sampling is off: %s", error)
-        return None
+        return Sampler(None, config)
 
 
 def _supervise(
