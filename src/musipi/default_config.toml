@@ -38,6 +38,8 @@ kit = "builtin"
 # choke   sounds with the same choke name cut each other off
 # action  instead of a sound: "volume", "record", "mic" or "stop" (which also starts the loop),
 #         or "volume-down" and "volume-up" for two pads that change the volume in steps
+#
+# When you record onto a pad, musipi adds what it was before as "original".
 [pads]
 1 = { note = 36, sound = "kick" }
 2 = { note = 37, sound = "snare" }

@@ -85,7 +85,8 @@ def test_samples_are_saved_and_assigned(settings):
     assert sound.shape[1] == 2
     assert len(sound) / 48000 == pytest.approx(0.6, abs=0.02)  # at the output's sample rate
     saved = config.load(settings.path)
-    assert saved.pads[3] == config.Pad(note=38, sound=name)
+    original = config.Pad(note=38, sound="closed-hat", choke="hat")
+    assert saved.pads[3] == config.Pad(note=38, sound=name, original=original)
     assert soundfile.info(saved.sound_path(name)).samplerate == RATE
 
 
