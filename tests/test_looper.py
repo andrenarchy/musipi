@@ -157,3 +157,32 @@ def test_no_hit_is_lost_or_doubled_with_changing_block_sizes(looper):
     looper.record()
     due = [hit for frames in (7, 93, 100, 300, 499, 1) * 5 for hit in looper.advance(frames)]
     assert due == [KICK, SNARE] * 5
+
+
+def test_cancelling_what_record_has_started(looper):
+    looper.record()
+    looper.cancel_record()
+    assert looper.state is State.EMPTY
+
+    looper.record()
+    play(looper, KICK, None)
+    looper.record()
+    looper.cancel_record()  # the loop is complete, so there is nothing to take back
+    assert looper.state is State.PLAYING
+
+    looper.record()
+    looper.cancel_record()
+    assert (looper.state, len(looper.layers)) == (State.PLAYING, 1)
+
+    looper.stop()
+    looper.record()
+    play(looper, None)
+    looper.cancel_record()
+    assert (looper.state, len(looper.layers)) == (State.STOPPED, 1)
+
+
+def test_cancelling_keeps_what_was_recorded(loop):
+    loop.record()
+    play(loop, HAT)
+    loop.cancel_record()
+    assert (loop.state, len(loop.layers)) == (State.ADDING, 2)

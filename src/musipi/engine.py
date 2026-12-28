@@ -53,6 +53,9 @@ class Engine:
     def record(self) -> None:
         self._commands.append(self.looper.record)
 
+    def cancel_record(self) -> None:
+        self._commands.append(self.looper.cancel_record)
+
     def undo(self) -> None:
         self._commands.append(self.looper.undo)
 
