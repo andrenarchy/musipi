@@ -66,14 +66,24 @@ The top row controls musipi, the others play sounds. `musipi pads` shows the cur
 | ------------------------------------- | ---------------------------------------------------------- |
 | Hold *Volume* and hit a drum pad      | Set the volume: bottom left is quietest, top right loudest |
 | Tap *Record*                          | Record a loop or add a layer, see [Loops](#loops)          |
-| Hold *Record* and tap *Play / Stop*   | Undo: remove the last layer                                |
 | Tap *Mic*                             | Record the microphone into the loop, see [Loops](#loops)   |
 | Hold *Mic* and hit a drum pad         | Record a new sound for the pad, see [Sampling](#sampling)  |
-| Hold *Mic* and tap *Play / Stop*      | Undo: give the last pad its previous sound back            |
 | Tap *Play / Stop*                     | Silence everything and stop the loop, or start it again    |
-| Hold *Play / Stop* for a second       | Delete the loop                                            |
+| Hold *Play / Stop*                    | Undo, see below                                            |
 
 Hitting a drum pad harder makes it louder. The volume returns to its configured value after a restart.
+
+### Undo
+
+Hold *Play / Stop* for a second. The loop keeps playing, and everything that can be undone turns pink:
+
+- Hit *Record* or *Mic* to remove the last layer, no matter which of the two has recorded it.
+- Hit a pink drum pad to give it its original drum back.
+
+You can undo several things before letting go. If you let go without hitting anything, nothing happens.
+
+**To delete the loop,** keep holding *Play / Stop* for 5 seconds without hitting anything. All pads blink red
+for the last two seconds, so you can still let go.
 
 ### Lights
 
@@ -94,10 +104,13 @@ On the Starrypad Mini, the pads show what is happening:
 | *Play / Stop* | Orange          | Tap to stop. A white flash shows where the loop starts     |
 |               | Green           | Tap to play the loop                                       |
 |               | Off             | There is no loop                                           |
+| All pads      | Pink            | *Play / Stop* is held: hit a pad to undo                   |
+|               | Off             | *Play / Stop* is held: there is nothing to undo            |
+|               | Blinking red    | *Play / Stop* is held: the loop is about to be deleted     |
 | Drums         | Violet          | Ready to play                                              |
 |               | Pink            | *Mic* is held: hit a pad to record onto it                 |
 |               | Red             | Recording onto this pad                                    |
-|               | Green, briefly  | The pad has a new sound, or its previous one back          |
+|               | Green, briefly  | The pad has a new sound, or its original one back          |
 |               | Orange, briefly | Nothing was heard, the pad keeps its sound                 |
 |               | Cyan            | *Volume* is held: the bright pads show the current volume  |
 
@@ -146,8 +159,8 @@ If your last note is still ringing at the end, it fades away on top of the begin
 recording to a similar level and takes care of the delay of the audio devices, so that layers are where
 you heard them.
 
-*Record* and *Mic* take turns: tapping one ends what the other one is recording. Undo works the same for
-both. A recording can be up to two minutes long.
+*Record* and *Mic* take turns: tapping one ends what the other one is recording. A recording can be up to
+two minutes long.
 
 musipi prints what the loop is doing, for example `Loop: recording`. Loops are gone after a restart.
 
@@ -159,13 +172,14 @@ With a USB microphone, any drum pad can also get a new sound:
 2. Make your sound, for up to 30 seconds, then let go of *Mic*.
 
 The pad plays the new sound a moment later. musipi cuts off the silence around it and brings it to the
-same level as the drums. Tapping *Play / Stop* before letting go of *Mic* cancels the recording, tapping
-it later while holding *Mic* gives the pad its previous sound back.
+same level as the drums. Tapping *Play / Stop* before letting go of *Mic* cancels the recording. Later, you
+can give the pad its original drum back, see [Undo](#undo). This also works after a restart.
 
 - The microphone also hears what is playing, so use headphones or stop the loop first.
 - A loop that is playing continues, and keeps the pad's old sound where it was already used.
 - Samples are kept in `~/.config/musipi/samples`, also those that are not used any more.
-  `musipi assign 1 kick` gives a pad its drum back.
+  `musipi assign 1 ~/.config/musipi/samples/sample-001.wav` brings an earlier one back, and
+  `musipi assign 1 kick` the drum.
 - The microphone has to be connected when musipi starts. If there are several, set `input` in the
   `[audio]` section of the configuration.
 

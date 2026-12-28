@@ -41,9 +41,11 @@ Ready turns into Recording with the first hit, which is the start of the loop.
 - **Length:** the first layer decides how long the loop is. A hit in a later layer is stored with its
   position in the loop, no matter in which round it was played.
 - **Gestures:** *Record* acts when it is pressed, not when it is released, or loops would get the wrong
-  length. If *Stop* follows while it is held, undo also takes back what pressing *Record* has started.
+  length. *Stop* acts when it is released, because it can also be held to undo something while the loop
+  plays. Only while the first layer is recorded, it acts immediately, again because of the length.
+- **Undo:** layers are removed from the last to the first, including one that is not complete yet.
 - **Lights:** the pads show the state of the loop, see [pad-lights.md](pad-lights.md).
-- **Holding *Stop*** deletes the loop after a second, without waiting for the release.
+- **Holding *Stop*** deletes the loop after five seconds, unless something was undone in the meantime.
 
 ## How the microphone gets into the loop
 
@@ -59,9 +61,8 @@ Ready turns into Recording with the first hit, which is the start of the loop.
   again, something new has begun, which doesn't belong to the recording any more.
 - **Starting in the middle:** a recording usually doesn't begin where the loop begins. When a stopped loop
   is started, recordings that go across its beginning are continued from the right moment.
-- **Gestures:** *Mic* starts recording when it is pressed. If a drum pad or *Play / Stop* follows while it is
-  held, this is taken back. Only a stopped loop waits for the release, because it has to stay silent for
-  sampling.
+- **Gestures:** *Mic* starts recording when it is pressed. If a drum pad follows while it is held, this is
+  taken back. Only a stopped loop waits for the release, because it has to stay silent for sampling.
 - **Silence** doesn't become a layer.
 
 ## How sampling works
@@ -69,8 +70,8 @@ Ready turns into Recording with the first hit, which is the start of the loop.
 Holding *Mic* and hitting a pad records onto that pad until *Mic* is released. This has its own pad because
 *Record* and the first hit of the next round often come at the same time when a loop is closed.
 
-- **Undo:** musipi remembers what a sample has replaced until it is restarted, including the loudness and
-  choke group of the pad.
+- **Undo:** the configuration remembers what a pad was before the first recording, including its loudness
+  and choke group. Pads from older versions, which didn't do that, get the standard drum of their place.
 - **Input:** `AudioInput` listens all the time, because opening a microphone takes too long, but only
   keeps what comes after the pad was hit. It uses musipi's sample rate if the microphone supports it.
 - **Trimming:** the first 0.1 seconds are left out, because the microphone hears the pad being hit. What
