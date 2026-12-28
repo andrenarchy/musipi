@@ -74,9 +74,29 @@ The top row controls musipi, the others play sounds. `musipi pads` shows the cur
 
 Hitting a drum pad harder makes it louder. The volume returns to its configured value after a restart.
 
-On the Starrypad Mini, musipi also sets the colors of the pads: cyan for *Volume*, red for *Record*, pink
-for *Mic*, orange for *Play / Stop*, and violet for all drums. The colors move along when you give a pad
-another function.
+### Lights
+
+On the Starrypad Mini, the pads show what is happening:
+
+| Pad           | Color           | Meaning                                                    |
+| ------------- | --------------- | ---------------------------------------------------------- |
+| *Record*      | Dark red        | Ready                                                      |
+|               | Blinking red    | Waiting for your first hit                                 |
+|               | Red             | Recording the first layer                                  |
+|               | Yellow          | Adding a layer                                             |
+| *Mic*         | Dark red        | Ready                                                      |
+|               | Off             | No microphone                                              |
+| *Play / Stop* | Orange          | Tap to stop. A white flash shows where the loop starts     |
+|               | Green           | Tap to play the loop                                       |
+|               | Off             | There is no loop                                           |
+| Drums         | Violet          | Ready to play                                              |
+|               | Pink            | *Mic* is held: hit a pad to record onto it                 |
+|               | Red             | Recording onto this pad                                    |
+|               | Green, briefly  | The pad has a new sound, or its previous one back          |
+|               | Orange, briefly | Nothing was heard, the pad keeps its sound                 |
+|               | Cyan            | *Volume* is held: the bright pads show the current volume  |
+
+A pad is white for as long as you hold it. When musipi ends, the pads get their original colors back.
 
 **Coming from an older version?** Your configuration still has the old top row. This changes it:
 

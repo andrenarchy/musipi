@@ -9,7 +9,7 @@ separately. Donner doesn't document how, but others have worked it out:
   a related controller, by taking the manufacturer's software apart.
 
 It also works with firmware 001, which is what musipi is developed with. `lights.py` contains musipi's
-implementation. The colors themselves are chosen in `app.py`.
+implementation. The colors themselves are chosen in `app.py`, see `PadController.colors`.
 
 ## Protocol
 
@@ -72,17 +72,19 @@ F0 00 32 09 59 00 00 40 02 05 00 00 00 30 00 00 00 7F 01 00 18 0F F7
   does both first.
 - With the wrong number of bytes per pad, a color ends up in other settings, such as the note of a pad.
   Check that channels and notes make sense before writing anything.
-- The controller lights up a pad in white by itself while it is hit.
-- The manufacturer's software has a separate command for saving, so changing colors probably doesn't
-  wear out the controller's memory. This is known from the SMC-PAD only.
+- The controller lights up a pad in white by itself for as long as it is held.
+- Colors are only kept until the controller is switched off, so changing them often doesn't wear out its
+  memory. Unplugging is not enough to reset them, because the controller has a battery.
 - A color only shows while its preset and bank are active. The note of a hit tells which bank that is.
 
 ## Use in musipi
 
-Whenever the controller is connected, musipi reads the first preset, looks for the notes of its own pads
-and sets their colors where they differ. Everything else on the controller stays as it is. If something
+Whenever the controller is connected, musipi reads the first preset, looks for the notes of its own pads,
+sets their colors and checks the result. Everything else on the controller stays as it is. If something
 looks wrong, musipi changes nothing and logs the reason.
 
-The colors are not restored when musipi ends.
+After that, the connection stays open. The main loop computes all colors 50 times per second and sends
+only those that have changed. Reading them back would take too long, so each change is sent a second time
+shortly after, in case the first message got lost.
 
-Planned: the lights could show the state of the looper, for example whether it is recording.
+When musipi ends, it restores the colors it has found at first.

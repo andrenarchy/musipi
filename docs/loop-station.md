@@ -43,6 +43,7 @@ Ready turns into Recording with the first hit, which is the start of the loop.
   position in the loop, no matter in which round it was played.
 - **Gestures:** *Record* acts when it is pressed, not when it is released, or loops would get the wrong
   length. If *Stop* follows while it is held, undo also takes back what pressing *Record* has started.
+- **Lights:** the pads show the state of the loop, see [pad-lights.md](pad-lights.md).
 - **Holding *Stop*** deletes the loop after a second, without waiting for the release.
 
 ## How sampling works
@@ -63,13 +64,11 @@ Holding *Mic* and hitting a pad records onto that pad until *Mic* is released. T
 
 ## Open questions
 
-- **How should the lights show the state of the loop?** musipi already sets the colors of the pads, see
-  [pad-lights.md](pad-lights.md), but they don't change while playing yet.
 - **Should the timing be corrected?** Aligning hits to a grid needs a tempo, which could be derived
   from the length of the first loop.
 - **Should loops survive a restart?** Samples do, because they are files. Loops could be saved too.
 
 ## Next steps
 
-1. Feedback through the pads' lights, for loops and sampling.
-2. Repeating samples and timing correction, if they are missed.
+1. Recording the microphone into the loop.
+2. Timing correction, if it is missed.
