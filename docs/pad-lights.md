@@ -8,9 +8,8 @@ separately. Donner doesn't document how, but others have worked it out:
 - [smc-pad](https://github.com/spectalive/smc-pad) found the same message format in the M-VAVE SMC-PAD,
   a related controller, by taking the manufacturer's software apart.
 
-**Not yet confirmed with firmware 001**, which is what musipi is developed with. Reading and writing the
-settings works there, but no pad has been seen to change its color. To try it, connect the controller
-and run this in the repository:
+It also works with firmware 001, which is what musipi is developed with. To try it, connect the
+controller and run this in the repository:
 
 ```bash
 uv run tools/check_pad_lights.py
