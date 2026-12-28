@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -90,7 +92,7 @@ def test_recording(devices):
     def play(*values):
         for value in values:
             data[:] = value  # PortAudio reuses its memory as well
-            hear(data, len(data), None, None)
+            hear(data, len(data), SimpleNamespace(currentTime=0, inputBufferAdcTime=0), None)
 
     play(1)
     assert microphone.stop() is None

@@ -1,6 +1,12 @@
+import time
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
+from musipi import audio
+from musipi.engine import Engine
+from musipi.looper import State
 from musipi.recording import MAX_GAIN, PEAK, Recording, Resampler
 
 RATE = 48000
@@ -105,3 +111,181 @@ def test_nothing_is_recorded_before_it_begins_or_beyond_the_limit():
     recording.begin = 0.0
     recording.add(tone(BLOCK), 1000.0)
     assert (recording.size, recording.done) == (0, True)
+
+
+class Room:
+    """Headphones, and a microphone that hears them. Both have delays and their own clocks."""
+
+    OUTPUT, OUTPUT_DELAY = 256, 0.025
+    INPUT, INPUT_RATE, INPUT_DELAY = 1024, 44100, 0.1
+
+    def __init__(self, engine, monkeypatch):
+        self.engine, self.now = engine, 0.0
+        self.played = np.zeros((40 * RATE, 2), dtype=np.float32)
+        self.blocks = self.input_blocks = 0
+        monkeypatch.setattr(time, "monotonic", lambda: self.now)
+        self.output = audio.AudioOutput.__new__(audio.AudioOutput)
+        self.output._engine, self.output._clock, self.output.realtime = engine, audio._Clock(), True
+        self.input = audio.AudioInput.__new__(audio.AudioInput)
+        self.input._blocks, self.input._recordings = None, audio.deque()
+        self.input._offset, self.input._clock = 0.0, audio._Clock()
+        self.input.samplerate, self.input._target_rate = self.INPUT_RATE, RATE
+
+    def wait(self, seconds):
+        end = self.now + seconds
+        while True:
+            next_output = self.blocks * self.OUTPUT / RATE
+            captured = (self.input_blocks + 1) * self.INPUT / self.INPUT_RATE
+            next_input = captured + self.INPUT_DELAY
+            if min(next_output, next_input) > end:
+                self.now = end
+                return
+            if next_output <= next_input:
+                self.now, start = next_output, self.blocks * self.OUTPUT
+                clock = 5000 + self.now
+                self.output._callback(
+                    self.played[start : start + self.OUTPUT],
+                    self.OUTPUT,
+                    SimpleNamespace(
+                        currentTime=clock, outputBufferDacTime=clock + self.OUTPUT_DELAY
+                    ),
+                    SimpleNamespace(output_underflow=False),
+                )
+                self.blocks += 1
+            else:
+                self.now = next_input
+                begin = self.input_blocks * self.INPUT / self.INPUT_RATE
+                clock = 1.8e9 + self.now
+                adc = clock - self.INPUT_DELAY - self.INPUT / self.INPUT_RATE
+                self.input._callback(
+                    self.heard(begin),
+                    self.INPUT,
+                    SimpleNamespace(currentTime=clock, inputBufferAdcTime=adc),
+                    None,
+                )
+                self.input_blocks += 1
+
+    def heard(self, begin):
+        times = begin + np.arange(self.INPUT) / self.INPUT_RATE
+        frames = (times - self.OUTPUT_DELAY) * RATE
+        sound = np.interp(frames, np.arange(len(self.played)), self.played[:, 0], left=0)
+        return (0.2 * sound + 0.03)[:, None].astype(np.float32)
+
+
+def singing(begin):
+    times = begin + np.arange(Room.INPUT) / Room.INPUT_RATE
+    return (0.1 * np.sin(2 * np.pi * 150 * times))[:, None].astype(np.float32)
+
+
+@pytest.fixture
+def room(monkeypatch):
+    return Room(Engine(volume=1.0), monkeypatch)
+
+
+def click():
+    """A short sound with a distinct peak."""
+    t = np.arange(2000) / RATE
+    return (
+        (0.4 * np.exp(-t / 0.004) * np.sin(2 * np.pi * 900 * t))[:, None]
+        .repeat(2, 1)
+        .astype(np.float32)
+    )
+
+
+@pytest.mark.parametrize(
+    ("pause", "seconds", "clicks"),  # where in the loop recording starts, and for how long
+    [(0.31, None, 2), (0.77, None, 2), (0.985, None, 2), (0.31, 0.6, 1), (0.985, 0.6, 2)],
+)
+def test_layers_are_where_they_were_heard(room, pause, seconds, clicks):
+    """The microphone records the loop itself, so everything has to be in the same place."""
+    engine = room.engine
+    engine.record()
+    engine.trigger(click())
+    room.wait(0.35)
+    engine.trigger(click())
+    room.wait(0.65)
+    engine.record()
+    room.wait(1 + pause)
+    recording = room.input.capture()
+    engine.capture(recording)
+    if seconds is not None:
+        room.wait(seconds)
+        engine.finish_recording()
+    room.wait(1.6)
+    assert engine.looper.state is State.PLAYING
+    assert recording.done
+    loop, start = engine.looper.length, room.blocks * room.OUTPUT
+    start -= engine.looper.position
+    room.wait(2)
+    both = room.played[start + loop : start + 2 * loop, 0]
+    ((only, _), (_, _)) = engine.looper.layers[0]
+    assert only == 0
+    before = room.played[loop : 2 * loop, 0]
+    added = both - before
+    found = 0
+    for place in (0, int(0.35 * RATE) // 256 * 256):
+        area = slice(place, place + 1500)
+        if np.abs(added[area]).max() < 0.05:
+            continue  # not recorded, because it was ended before
+        found += 1
+        shifts = range(-300, 301)
+        match = [np.dot(np.roll(added, -shift)[area], before[area]) for shift in shifts]
+        assert abs(shifts[int(np.argmax(match))]) <= 24  # half a millisecond
+    assert found == clicks
+
+
+def test_the_first_layer_repeats_without_a_gap(room):
+    room.heard = singing
+    engine, recording = room.engine, room.input.capture()
+    engine.capture(recording)
+    room.wait(1.0)
+    assert engine.looper.state is State.RECORDING
+    engine.finish_recording()
+    start = room.blocks * room.OUTPUT
+    room.wait(1.5)
+    heard = room.played[start : start + RATE, 0]
+    levels = [np.abs(heard[i : i + 480]).max() for i in range(480, RATE - 480, 480)]
+    assert min(levels) > 0.3
+
+
+def test_a_sound_across_the_start_continues_after_stopping(room):
+    engine = room.engine
+    engine.record()
+    engine.trigger(np.zeros((10, 2), dtype=np.float32))
+    room.wait(1.0)
+    engine.record()
+    room.wait(0.5)
+    room.heard = singing
+    recording = room.input.capture()
+    engine.capture(recording)
+    room.wait(2.5)
+    assert recording.done
+    engine.play_or_stop()
+    room.wait(0.2)
+    start = room.blocks * room.OUTPUT
+    assert not room.played[start - 256 : start].any()
+    engine.play_or_stop()
+    room.wait(0.2)
+    heard = room.played[start : start + 9000, 0]
+    assert np.abs(heard[1000:]).max() > 0.2  # although the recording starts later in the loop
+    assert np.abs(np.diff(heard)).max() < 0.02  # no click
+
+
+def test_microphone_layers_outlast_many_quick_hits_but_not_undo(room):
+    engine = room.engine
+    recording = Recording(RATE, RATE)
+    recording.gain = 1.0
+    recording.sound[:] = 0.1
+    engine.capture(recording)
+    room.wait(1.0)
+    engine.finish_recording()
+    room.wait(0.1)
+    for _ in range(40):
+        engine.trigger(np.full((RATE, 2), 0.001, np.float32))
+        room.wait(0.006)
+    playing = [voice for voice in engine.voices if voice.hit is recording]
+    assert [voice.faded for voice in playing] == [None]
+    engine.undo()
+    room.wait(0.05)
+    assert recording.cancelled
+    assert all(voice.hit is not recording for voice in engine.voices)

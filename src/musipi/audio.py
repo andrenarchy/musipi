@@ -1,13 +1,18 @@
 """Audio output and input through PortAudio."""
 
 import logging
+import math
 import os
+import time
+from collections import deque
+from typing import Any
 
 import numpy as np
 
 from musipi import MusipiError
 from musipi.config import Audio
 from musipi.engine import Engine
+from musipi.recording import Recording
 
 try:
     import sounddevice as sd
@@ -24,6 +29,9 @@ REALTIME_PRIORITY = 70
 INPUT_BLOCKSIZE = 1024
 INPUT_LATENCY = 0.1
 MAX_SECONDS = 30
+
+# How much each block changes the estimate of the microphone's constant offset.
+OFFSET_SPEED = 0.05
 
 
 class AudioError(MusipiError):
@@ -89,6 +97,7 @@ class AudioOutput:
         self.underruns = 0
         self.realtime: bool | None = None  # unknown until the audio thread has started
         self._engine = engine
+        self._clock = _Clock()
         try:
             self._stream = sd.OutputStream(
                 device=find_output(settings.device),
@@ -118,12 +127,14 @@ class AudioOutput:
     def active(self) -> bool:
         return self._stream.active
 
-    def _callback(self, out: np.ndarray, _frames: int, _time: object, status: object) -> None:
+    def _callback(self, out: np.ndarray, _frames: int, times: Any, status: Any) -> None:
         if self.realtime is None:
             self.realtime = _make_thread_realtime()
         if status.output_underflow:
             self.underruns += 1
-        self._engine.render(out)
+        now = self._clock.convert(times.currentTime, times.currentTime)
+        heard = self._clock.convert(times.currentTime, times.outputBufferDacTime)
+        self._engine.render(out, now, heard - now)
 
 
 class AudioInput:
@@ -131,6 +142,10 @@ class AudioInput:
 
     def __init__(self, settings: Audio) -> None:
         self._blocks: list[np.ndarray] | None = None  # None while not recording
+        self._recordings: deque[Recording] = deque()  # for the loop
+        self._target_rate = settings.samplerate
+        self._offset: np.ndarray | float = 0.0  # cheap microphones have a constant one
+        self._clock = _Clock()
         try:
             index = find_input(settings.input)
             device = sd.query_devices(index)
@@ -168,6 +183,12 @@ class AudioInput:
         blocks = self._blocks
         return blocks is not None and len(blocks) * INPUT_BLOCKSIZE >= MAX_SECONDS * self.samplerate
 
+    def capture(self) -> Recording:
+        """Start a recording for the loop, independent of `start` and `stop`."""
+        recording = Recording(self.samplerate, self._target_rate)
+        self._recordings.append(recording)
+        return recording
+
     def start(self) -> bool:
         """Start recording. Returns False if the microphone has been disconnected."""
         self._blocks = [] if self.active else None
@@ -178,10 +199,33 @@ class AudioInput:
         blocks, self._blocks = self._blocks, None
         return np.concatenate(blocks) if blocks else None
 
-    def _callback(self, data: np.ndarray, _frames: int, _time: object, _status: object) -> None:
+    def _callback(self, data: np.ndarray, _frames: int, times: Any, _status: Any) -> None:
         blocks = self._blocks
         if blocks is not None and not self.full:
             blocks.append(data.copy())
+        when = self._clock.convert(times.currentTime, times.inputBufferAdcTime)
+        if not self._recordings:
+            self._offset += OFFSET_SPEED * (data.mean(axis=0) - self._offset)
+        for _ in range(len(self._recordings)):
+            recording = self._recordings.popleft()
+            recording.add(data - self._offset, when)
+            if not recording.done:
+                self._recordings.append(recording)
+
+
+class _Clock:
+    """Converts times of a stream to those of time.monotonic(), which all streams share.
+
+    PortAudio's times are precise, but different devices may use different clocks. The callback
+    is never too early, only too late, so the smallest difference is the best one.
+    """
+
+    def __init__(self) -> None:
+        self._difference = math.inf
+
+    def convert(self, current: float, when: float) -> float:
+        self._difference = min(self._difference, time.monotonic() - current)
+        return when + self._difference
 
 
 def _make_thread_realtime() -> bool:

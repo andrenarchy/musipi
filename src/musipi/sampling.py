@@ -11,7 +11,7 @@ import soundfile
 
 from musipi import config, sounds
 from musipi.audio import AudioInput
-from musipi.recording import ABOVE_NOISE, LOWEST_THRESHOLD, SILENCE
+from musipi.recording import ABOVE_NOISE, LOWEST_THRESHOLD, SILENCE, Recording
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +58,10 @@ def trim(recording: np.ndarray, samplerate: int) -> np.ndarray | None:
 
 
 class Sampler:
-    """Records onto pads: saves the sound as a file and assigns it in the configuration."""
+    """Records onto pads: saves the sound as a file and assigns it in the configuration.
+
+    For the loop, it only passes on what the microphone hears.
+    """
 
     def __init__(self, audio_input: AudioInput, settings: config.Config) -> None:
         self._input = audio_input
@@ -74,6 +77,10 @@ class Sampler:
     @property
     def full(self) -> bool:
         return self._input.full
+
+    def capture(self) -> Recording:
+        """Start a recording for the loop."""
+        return self._input.capture()
 
     def start(self, number: int) -> bool:
         """Start recording. Returns whether that was possible."""

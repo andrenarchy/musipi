@@ -5,6 +5,7 @@ else. The two only share the target volume and a deque of commands, whose append
 and popleft are atomic, so the audio thread never waits for a lock.
 """
 
+import math
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from functools import partial
 import numpy as np
 
 from musipi.looper import Hit, Looper, State
+from musipi.recording import Recording
 
 # Cutting a sound off abruptly clicks, so stopped voices fade out over 5 ms.
 FADE_SECONDS = 0.005
@@ -25,8 +27,9 @@ LIMIT = 0.8
 class Voice:
     """One sound that is currently playing."""
 
-    hit: Hit
+    hit: Hit | Recording
     position: int = 0
+    faded_in: int | None = None  # frames of fade-in already played, None if not fading in
     faded: int | None = None  # frames of fade-out already played, None if not fading
 
 
@@ -39,6 +42,9 @@ class Engine:
         self.looper = Looper()
         self._commands: deque[Callable[[], None]] = deque()
         self._gain = volume**2
+        self._now = 0.0  # when the current block is computed, in seconds of time.monotonic()
+        self._delay = 0.0  # how many seconds later it is heard
+        self._block = 1  # its length in frames
         self._fade = np.linspace(1, 0, int(samplerate * FADE_SECONDS), dtype=np.float32)[:, None]
 
     # Called from the MIDI thread
@@ -54,6 +60,18 @@ class Engine:
     def record(self) -> None:
         self._commands.append(self.looper.record)
 
+    def capture(self, recording: Recording) -> None:
+        """Record from the microphone into the loop, for one round or until it is finished."""
+        self._commands.append(partial(self._capture, recording))
+
+    def finish_recording(self) -> None:
+        """End the recording from the microphone, and repeat it."""
+        self._commands.append(self.looper.finish_recording)
+
+    def discard(self, recording: Recording) -> None:
+        """Remove a recording from the loop, no matter whether it has ended."""
+        self._commands.append(partial(self.looper.discard, recording))
+
     def undo(self) -> None:
         self._commands.append(self.looper.undo)
 
@@ -65,12 +83,21 @@ class Engine:
 
     # Called from the audio thread
 
-    def render(self, out: np.ndarray) -> None:
-        """Fill `out` (float32, shape (frames, 2)) with the next block of audio."""
+    def render(self, out: np.ndarray, now: float = 0.0, delay: float = 0.0) -> None:
+        """Fill `out` (float32, shape (frames, 2)) with the next block of audio.
+
+        `now` is the time in seconds of time.monotonic(), and the block is heard `delay` later.
+        """
+        self._now, self._delay, self._block = now, delay, len(out)
         while self._commands:
             self._commands.popleft()()
+        self.voices += [Voice(hit, frame, faded_in=0) for hit, frame in self.looper.joining]
+        self.looper.joining.clear()
         for hit in self.looper.advance(len(out)):
             self._play(hit)
+        for voice in self.voices:
+            if isinstance(voice.hit, Recording) and voice.hit.cancelled:
+                self._fade_out(voice)
         self._limit_voices()
         out.fill(0)
         self.voices = [voice for voice in self.voices if self._mix(voice, out)]
@@ -81,7 +108,15 @@ class Engine:
         self.looper.hit(hit)
         self._play(hit)
 
-    def _play(self, hit: Hit) -> None:
+    def _capture(self, recording: Recording) -> None:
+        # The loop starts hits together with a block, so the recording has to begin accordingly.
+        lead = math.ceil(self._delay * self.samplerate / self._block) * self._block
+        self.looper.capture(recording, lead)
+        recording.begin = self._now
+        if self.looper.state is State.ADDING:
+            recording.begin += self._delay - lead / self.samplerate
+
+    def _play(self, hit: Hit | Recording) -> None:
         for voice in self.voices:
             if hit.choke is not None and hit.choke == voice.hit.choke:
                 self._fade_out(voice)
@@ -103,7 +138,12 @@ class Engine:
             self._fade_out(voice)
 
     def _limit_voices(self) -> None:
-        sounding = [voice for voice in self.voices if voice.faded is None]
+        # Many short hits must not cut off a recording that plays all the time.
+        sounding = [
+            voice
+            for voice in self.voices
+            if voice.faded is None and not isinstance(voice.hit, Recording)
+        ]
         for voice in sounding[: max(0, len(sounding) - self.max_voices)]:
             self._fade_out(voice)
 
@@ -119,6 +159,10 @@ class Engine:
         if voice.faded is not None:
             frames = min(frames, len(self._fade) - voice.faded)
         block = sound[voice.position : voice.position + frames] * voice.hit.gain
+        if voice.faded_in is not None:
+            fade = self._fade[::-1][voice.faded_in : voice.faded_in + frames]
+            block[: len(fade)] *= fade
+            voice.faded_in = voice.faded_in + frames if len(fade) else None
         if voice.faded is not None:
             block *= self._fade[voice.faded : voice.faded + frames]
             voice.faded += frames
