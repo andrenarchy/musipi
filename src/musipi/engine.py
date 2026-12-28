@@ -1,15 +1,18 @@
 """The mixer: turns triggered sounds into blocks of audio.
 
-`Engine` does no I/O. The MIDI thread calls `trigger`, `stop_all` and
-`change_volume`; the audio thread calls `render`. The two only share a deque
-(whose append and popleft are atomic) and the target volume, so the audio thread
-never waits for a lock.
+`Engine` does no I/O. The audio thread calls `render`, the MIDI thread everything
+else. The two only share the target volume and a deque of commands, whose append
+and popleft are atomic, so the audio thread never waits for a lock.
 """
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
+
+from musipi.looper import Hit, Looper
 
 # Cutting a sound off abruptly clicks, so stopped voices fade out over 5 ms.
 FADE_SECONDS = 0.005
@@ -22,9 +25,7 @@ LIMIT = 0.8
 class Voice:
     """One sound that is currently playing."""
 
-    sound: np.ndarray  # float32, shape (frames, 2)
-    gain: float
-    choke: str | None = None
+    hit: Hit
     position: int = 0
     faded: int | None = None  # frames of fade-out already played, None if not fading
 
@@ -34,7 +35,8 @@ class Engine:
         self.volume = volume
         self.max_voices = max_voices
         self.voices: list[Voice] = []
-        self._pending: deque[Voice | None] = deque()  # None means "stop everything"
+        self.looper = Looper()
+        self._commands: deque[Callable[[], None]] = deque()
         self._gain = volume**2
         self._fade = np.linspace(1, 0, int(samplerate * FADE_SECONDS), dtype=np.float32)[:, None]
 
@@ -42,10 +44,20 @@ class Engine:
 
     def trigger(self, sound: np.ndarray, gain: float = 1.0, choke: str | None = None) -> None:
         """Play a sound. It cuts off sounds that are playing in the same choke group."""
-        self._pending.append(Voice(sound, gain, choke))
+        self._commands.append(partial(self._play_live, Hit(sound, gain, choke)))
 
-    def stop_all(self) -> None:
-        self._pending.append(None)
+    def stop(self) -> None:
+        """Silence everything and stop the loop."""
+        self._commands.append(self._stop)
+
+    def record(self) -> None:
+        self._commands.append(self.looper.record)
+
+    def undo(self) -> None:
+        self._commands.append(self.looper.undo)
+
+    def delete_loop(self) -> None:
+        self._commands.append(self.looper.delete)
 
     def change_volume(self, delta: float) -> float:
         self.volume = round(min(1.0, max(0.0, self.volume + delta)), 3)
@@ -55,41 +67,54 @@ class Engine:
 
     def render(self, out: np.ndarray) -> None:
         """Fill `out` (float32, shape (frames, 2)) with the next block of audio."""
-        self._start_pending()
+        while self._commands:
+            self._commands.popleft()()
+        for hit in self.looper.advance(len(out)):
+            self._play(hit)
+        self._limit_voices()
         out.fill(0)
         self.voices = [voice for voice in self.voices if self._mix(voice, out)]
         self._apply_volume(out)
         self._limit(out)
 
-    def _start_pending(self) -> None:
-        while self._pending:
-            new = self._pending.popleft()
-            for voice in self.voices:
-                if new is None or (new.choke is not None and new.choke == voice.choke):
-                    self._stop(voice)
-            if new is not None:
-                self.voices.append(new)
+    def _play_live(self, hit: Hit) -> None:
+        self.looper.hit(hit)
+        self._play(hit)
+
+    def _play(self, hit: Hit) -> None:
+        for voice in self.voices:
+            if hit.choke is not None and hit.choke == voice.hit.choke:
+                self._fade_out(voice)
+        self.voices.append(Voice(hit))
+
+    def _stop(self) -> None:
+        self.looper.stop()
+        for voice in self.voices:
+            self._fade_out(voice)
+
+    def _limit_voices(self) -> None:
         sounding = [voice for voice in self.voices if voice.faded is None]
         for voice in sounding[: max(0, len(sounding) - self.max_voices)]:
-            self._stop(voice)
+            self._fade_out(voice)
 
     @staticmethod
-    def _stop(voice: Voice) -> None:
+    def _fade_out(voice: Voice) -> None:
         if voice.faded is None:
             voice.faded = 0
 
     def _mix(self, voice: Voice, out: np.ndarray) -> bool:
         """Add the voice to `out` and return whether it has anything left to play."""
-        frames = min(len(out), len(voice.sound) - voice.position)
+        sound = voice.hit.sound
+        frames = min(len(out), len(sound) - voice.position)
         if voice.faded is not None:
             frames = min(frames, len(self._fade) - voice.faded)
-        block = voice.sound[voice.position : voice.position + frames] * voice.gain
+        block = sound[voice.position : voice.position + frames] * voice.hit.gain
         if voice.faded is not None:
             block *= self._fade[voice.faded : voice.faded + frames]
             voice.faded += frames
         out[:frames] += block
         voice.position += frames
-        return voice.position < len(voice.sound) and (
+        return voice.position < len(sound) and (
             voice.faded is None or voice.faded < len(self._fade)
         )
 

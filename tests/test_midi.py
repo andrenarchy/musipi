@@ -1,6 +1,6 @@
 import pytest
 
-from musipi.midi import MidiInput, describe, find_port, note_on
+from musipi.midi import MidiInput, describe, find_port, note_off, note_on
 
 THROUGH = "Midi Through:Midi Through Port-0 14:0"
 PAD = "STARRYPAD MINI:STARRYPAD MINI MIDI 1 24:0"
@@ -19,6 +19,21 @@ PAD = "STARRYPAD MINI:STARRYPAD MINI MIDI 1 24:0"
 )
 def test_note_on(message, hit):
     assert note_on(message) == hit
+
+
+@pytest.mark.parametrize(
+    ("message", "note"),
+    [
+        ([0x89, 36, 64], 36),
+        ([0x90, 36, 0], 36),
+        ([0x90, 36, 1], None),
+        ([0xA0, 36, 0], None),
+        ([0xC0, 5], None),
+        ([0xFA], None),
+    ],
+)
+def test_note_off(message, note):
+    assert note_off(message) == note
 
 
 def test_describe():

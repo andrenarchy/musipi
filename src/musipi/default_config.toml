@@ -35,7 +35,6 @@ kit = "builtin"
 # gain    loudness of the sound, 1.0 if left out
 # choke   sounds with the same choke name cut each other off
 # action  instead of a sound: "volume-down", "volume-up", "stop" or "record"
-#         ("record" is reserved for the loop station and does nothing yet)
 [pads]
 1 = { note = 36, sound = "kick" }
 2 = { note = 37, sound = "snare" }

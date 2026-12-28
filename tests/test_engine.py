@@ -83,16 +83,16 @@ def test_choke_fades_out_only_the_same_group(engine):
 def test_fade_spans_small_blocks(engine):
     engine.trigger(constant(5000))
     render(engine, 64)
-    engine.stop_all()
+    engine.stop()
     out = np.concatenate([render(engine, 64) for _ in range(5)])[:, 0]
     assert (np.diff(out[:FADE]) < 0).all()
     assert not out[FADE:].any()
     assert engine.voices == []
 
 
-def test_stop_all_keeps_later_hits(engine):
+def test_stop_keeps_later_hits(engine):
     engine.trigger(constant(5000, 0.1))
-    engine.stop_all()
+    engine.stop()
     engine.trigger(constant(5000, 0.2))
     render(engine)
     np.testing.assert_allclose(render(engine), 0.2, atol=1e-6)
@@ -115,3 +115,41 @@ def test_volume_is_limited_and_changes_without_steps(engine):
     assert np.abs(np.diff(out)).max() < 0.001
     np.testing.assert_allclose(render(engine), 0.1 * 0.25, atol=1e-6)
     assert engine.change_volume(-2) == 0
+
+
+def test_loop_repeats_exactly_what_was_heard(engine):
+    rng = np.random.default_rng(1)
+    kick, hat = (rng.uniform(-0.1, 0.1, (n, 2)).astype(np.float32) for n in (700, 300))
+
+    def play_pattern(live):
+        out = []
+        for block in range(16):
+            if live and block in (0, 5, 8):
+                engine.trigger(kick, 0.8)
+            if live and block in (2, 3, 11):
+                engine.trigger(hat, 0.5, choke="hat")
+            out.append(render(engine))
+        return np.concatenate(out)
+
+    engine.record()
+    heard = play_pattern(live=True)
+    engine.record()
+    assert np.abs(heard).max() > 0.05
+    for _ in range(3):
+        np.testing.assert_array_equal(play_pattern(live=False), heard)
+
+
+def test_stop_silences_the_loop_and_record_resumes_it(engine):
+    engine.record()
+    engine.trigger(constant(256))
+    render(engine)
+    engine.record()
+    assert render(engine).any()
+    engine.stop()
+    render(engine)
+    assert not render(engine).any()
+    engine.record()
+    assert render(engine).any()
+    engine.delete_loop()
+    render(engine)
+    assert not render(engine).any()

@@ -38,6 +38,14 @@ def note_on(message: Sequence[int]) -> tuple[int, int] | None:
     return None
 
 
+def note_off(message: Sequence[int]) -> int | None:
+    """The note of a released pad, or None for any other message."""
+    kind = message[0] & 0xF0
+    if len(message) == 3 and (kind == NOTE_OFF or (kind == NOTE_ON and message[2] == 0)):
+        return message[1]
+    return None
+
+
 def describe(message: Sequence[int]) -> str:
     if message[0] >= 0xF0:
         return "system " + " ".join(f"{byte:02X}" for byte in message)
