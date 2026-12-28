@@ -3,7 +3,7 @@
 import os
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -158,6 +158,15 @@ def assign(path: Path, number: int, target: str) -> None:
         kind = "action" if target in ACTIONS else "sound"
         pads[str(number)] = _inline(note=pads[str(number)]["note"], **{kind: target})
 
+    _edit(path, edit)
+
+
+def set_pad(path: Path, number: int, pad: Pad) -> None:
+    def edit(document: tomlkit.TOMLDocument) -> None:
+        values = {key: value for key, value in asdict(pad).items() if value != defaults.get(key)}
+        document.setdefault("pads", tomlkit.table())[str(number)] = _inline(**values)
+
+    defaults = {field.name: field.default for field in fields(Pad)}
     _edit(path, edit)
 
 

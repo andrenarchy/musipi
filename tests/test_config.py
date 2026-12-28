@@ -86,3 +86,11 @@ def test_sound_paths(path):
     assert loaded.sound_path("snare") is None  # not in the kit, use the built-in one
     assert loaded.sound_path("mine.wav") == path.parent / "mine.wav"
     assert str(loaded.sound_path("/abs/mine.wav")) == "/abs/mine.wav"
+
+
+def test_set_pad_restores_all_settings(path):
+    before = config.load(path)
+    for number in (1, 3, 13):
+        config.assign(path, number, "samples/mine.wav")
+        config.set_pad(path, number, before.pads[number])
+    assert config.load(path) == before
