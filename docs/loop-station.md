@@ -47,26 +47,25 @@ Ready turns into Recording with the first hit, which is the start of the loop.
 Hold *Record* and hit a pad to sample the audio input onto that pad until *Record* is released.
 Currently, that hit is simply recorded into the loop.
 
-- **Hardware:** the Raspberry Pi 4 has no audio input. Sampling needs a USB audio interface with an
-  input, used for output as well so that both run on the same clock.
-- **Input:** `AudioOutput` opens a `sounddevice.Stream` with input and output. The callback copies the
-  input into a buffer allocated in advance; 30 seconds of stereo take about 12 MB.
+- **Hardware:** the Raspberry Pi 4 has no audio input, so sampling needs a USB microphone or audio
+  interface. It can be a different device than the output: a sample is recorded first and played later,
+  so it doesn't matter that their clocks differ slightly.
+- **Input:** a separate `sounddevice.InputStream`, with a sample rate that the device supports. Its
+  callback copies the input into a buffer allocated in advance; 30 seconds of stereo take about 12 MB.
+  `sounds.resample` converts the result to musipi's sample rate.
 - **Saving:** a background thread cuts off the silence at the start, writes a WAV file and assigns it
   to the pad. The audio thread must never access files.
 
 ## Open questions
 
-- **How can musipi show that it is recording?** The pads' lights would be best, if they can be
-  controlled over MIDI. The Donner page checked so far only mentions lighting in its own MDI Suite
-  software. The Starrypad Mini has three MIDI ports: "Master" is the one to play on, "Private" may be
-  the one that software uses, and the third has no name. The alternative is a short click when
-  recording starts and stops.
+- **How should the lights show the state of the loop?** musipi already sets the colors of the pads, see
+  [pad-lights.md](pad-lights.md), but they don't change while playing yet.
 - **Should the timing be corrected?** Aligning hits to a grid needs a tempo, which could be derived
   from the length of the first loop.
 - **Should loops survive a restart?** Samples will, because they are files. Loops could be saved too.
 
 ## Next steps
 
-1. Feedback through lights or clicks.
-2. USB audio input and sampling onto pads.
+1. Feedback through the pads' lights.
+2. Audio input and sampling onto pads.
 3. Repeating samples and timing correction, if they are missed.

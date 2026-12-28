@@ -16,7 +16,7 @@ at boot. Sampling from a microphone or instrument is planned, see
 - Donner Starrypad Mini, connected by USB. Other controllers with 16 pads that send notes should
   work as well.
 - Headphones or speakers on the headphone jack. A USB audio interface will have lower latency and
-  better sound, and will be needed for sampling.
+  better sound. Sampling is planned and will need a USB microphone or an interface with an input.
 
 ## Installation
 
