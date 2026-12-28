@@ -8,14 +8,8 @@ separately. Donner doesn't document how, but others have worked it out:
 - [smc-pad](https://github.com/spectalive/smc-pad) found the same message format in the M-VAVE SMC-PAD,
   a related controller, by taking the manufacturer's software apart.
 
-It also works with firmware 001, which is what musipi is developed with. To try it, connect the
-controller and run this in the repository:
-
-```bash
-uv run tools/check_pad_lights.py
-```
-
-After you hit a pad, it shows a rainbow until you press Enter, then restores the original colors.
+It also works with firmware 001, which is what musipi is developed with. `lights.py` contains musipi's
+implementation. The colors themselves are chosen in `app.py`.
 
 ## Protocol
 
@@ -74,8 +68,8 @@ F0 00 32 09 59 00 00 40 02 05 00 00 00 30 00 00 00 7F 01 00 18 0F F7
 
 - Messages that follow each other immediately can get lost. 1 ms in between was enough in the other
   project.
-- The SMC-PAD ignored colors until the software had asked for its name and read its settings. The test
-  script does both first.
+- The SMC-PAD ignored colors until the software had asked for its name and read its settings. musipi
+  does both first.
 - With the wrong number of bytes per pad, a color ends up in other settings, such as the note of a pad.
   Check that channels and notes make sense before writing anything.
 - The controller lights up a pad in white by itself while it is hit.
@@ -85,5 +79,10 @@ F0 00 32 09 59 00 00 40 02 05 00 00 00 30 00 00 00 7F 01 00 18 0F F7
 
 ## Use in musipi
 
-The lights could show the state of the looper, for example *Record* in red while recording, and which
-pads are assigned. This needs `MidiInput` to open the "Private" port for output as well.
+Whenever the controller is connected, musipi reads the first preset, looks for the notes of its own pads
+and sets their colors where they differ. Everything else on the controller stays as it is. If something
+looks wrong, musipi changes nothing and logs the reason.
+
+The colors are not restored when musipi ends.
+
+Planned: the lights could show the state of the looper, for example whether it is recording.
