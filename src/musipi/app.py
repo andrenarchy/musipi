@@ -4,15 +4,17 @@ import gc
 import logging
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 import numpy as np
 
 from musipi import lights, sounds
-from musipi.audio import AudioError, AudioOutput
+from musipi.audio import AudioError, AudioInput, AudioOutput
 from musipi.config import Config, Pad
 from musipi.engine import Engine
 from musipi.looper import Looper
 from musipi.midi import MidiInput, note_off, note_on
+from musipi.sampling import Sampler
 
 log = logging.getLogger(__name__)
 
@@ -31,17 +33,28 @@ POLL_SECONDS = 0.5
 # Holding the stop pad for this long deletes the loop.
 HOLD_SECONDS = 1.0
 
+# A pad hit after holding the record pad for this long gets a new sound. When it is hit
+# earlier, it is part of the music: the end of a loop is often also the first hit of the next.
+SAMPLE_HOLD_SECONDS = 0.5
+
 
 class PadController:
     """Translates pad hits into calls to the engine."""
 
     def __init__(
-        self, engine: Engine, pads: Mapping[int, Pad], pad_sounds: Mapping[int, np.ndarray]
+        self,
+        engine: Engine,
+        pads: Mapping[int, Pad],
+        pad_sounds: Mapping[int, np.ndarray],
+        sampler: Sampler | None = None,
     ) -> None:
         self._engine = engine
         self._pads = {pad.note: (number, pad) for number, pad in pads.items()}
-        self._sounds = pad_sounds
+        self._sounds = dict(pad_sounds)
+        self._sampler = sampler
+        self._sampling = False
         self._held: dict[str, float] = {}  # actions of the pads held down, and since when
+        self._played = False  # whether a sound was played since record was pressed
 
     def handle(self, message: Sequence[int]) -> None:
         hit = note_on(message)
@@ -57,9 +70,27 @@ class PadController:
         number, pad = self._pads[note]
         if pad.action is not None:
             self._press(pad.action)
-        elif number in self._sounds:
-            gain = pad.gain * (velocity / 127) ** 1.5
-            self._engine.trigger(self._sounds[number], gain, pad.choke)
+        elif self._sampler is not None and self._record_held():
+            self._engine.cancel_record()
+            self._sampler.start(number)
+            self._sampling = self._played = True
+        else:
+            self._played = True
+            if number in self._sounds:
+                gain = pad.gain * (velocity / 127) ** 1.5
+                self._engine.trigger(self._sounds[number], gain, pad.choke)
+
+    def _record_held(self) -> bool:
+        """Whether the record pad is held on purpose, not just pressed while playing."""
+        pressed = self._held.get("record")
+        held_long = pressed is not None and time.monotonic() - pressed >= SAMPLE_HOLD_SECONDS
+        return held_long and not self._played
+
+    def _use_sample(self, number: int, name: str, sound: np.ndarray) -> None:
+        self._sounds[number] = sound
+        for note, (other, pad) in self._pads.items():
+            if other == number:
+                self._pads[note] = number, replace(pad, sound=name, gain=1.0, choke=None)
 
     def _press(self, action: str) -> None:
         match action:
@@ -67,6 +98,10 @@ class PadController:
                 log.info("Volume %.0f%%", self._engine.change_volume(-VOLUME_STEP) * 100)
             case "volume-up":
                 log.info("Volume %.0f%%", self._engine.change_volume(VOLUME_STEP) * 100)
+            case "stop" if self._sampling:
+                self._sampling = False
+                self._sampler.cancel()
+                return
             case "stop" if "record" in self._held:
                 self._engine.undo()
                 return  # don't delete the loop if stop is held for longer
@@ -74,6 +109,7 @@ class PadController:
                 self._engine.stop()
             case "record":
                 self._engine.record()
+                self._played = False
         self._held[action] = time.monotonic()
 
     def _release(self, action: str) -> None:
@@ -81,6 +117,9 @@ class PadController:
         held_long = pressed is not None and time.monotonic() - pressed >= HOLD_SECONDS
         if action == "stop" and held_long:
             self._engine.delete_loop()
+        if action == "record" and self._sampling:
+            self._sampling = False
+            self._sampler.finish(self._use_sample)
 
 
 def load_sounds(config: Config) -> dict[int, np.ndarray]:
@@ -112,7 +151,8 @@ def light_pads(pads: Mapping[int, Pad]) -> None:
 def run(config: Config) -> None:
     """Play until interrupted. Raises AudioError if the audio output goes away."""
     engine = Engine(config.audio.samplerate, config.audio.volume)
-    controller = PadController(engine, config.pads, load_sounds(config))
+    sampler = _open_sampler(config)
+    controller = PadController(engine, config.pads, load_sounds(config), sampler)
     midi = MidiInput(config.midi.device, controller.handle, lambda: light_pads(config.pads))
     # Exempt everything loaded so far from garbage collection to keep its pauses short.
     gc.collect()
@@ -122,6 +162,16 @@ def run(config: Config) -> None:
             _supervise(output, midi, engine.looper)
     finally:
         midi.close()
+        if sampler is not None:
+            sampler.close()
+
+
+def _open_sampler(config: Config) -> Sampler | None:
+    try:
+        return Sampler(AudioInput(config.audio), config)
+    except AudioError as error:
+        log.info("Sampling is off: %s", error)
+        return None
 
 
 def _supervise(output: AudioOutput, midi: MidiInput, looper: Looper) -> None:

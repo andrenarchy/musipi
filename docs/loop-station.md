@@ -1,12 +1,12 @@
 # Loop station
 
-Loops of pad hits are implemented, see [Loops](../README.md#loops) in the README for how to use them.
-Sampling is planned. This document explains the design of both.
+This document explains the design of loops and sampling. How to use them is described in the README, see
+[Loops](../README.md#loops) and [Sampling](../README.md#sampling).
 
 ## Goals
 
 - Record what is played on the pads as a loop, and add more layers on top. *(done)*
-- Record sound from a microphone or instrument onto a pad. *(planned)*
+- Record sound from a microphone or instrument onto a pad. *(done)*
 - Usable without a screen, with nothing to remember but two pads.
 
 ## One mechanism for both kinds of recording
@@ -42,19 +42,21 @@ Ready turns into Recording with the first hit, which is the start of the loop.
 - **Gestures:** *Record* acts when it is pressed, not when it is released, or loops would get the wrong
   length. If *Stop* follows while it is held, undo also takes back what pressing *Record* has started.
 
-## Sampling (planned)
+## How sampling works
 
-Hold *Record* and hit a pad to sample the audio input onto that pad until *Record* is released.
-Currently, that hit is simply recorded into the loop.
+Holding *Record* and hitting a pad records onto that pad until *Record* is released.
 
-- **Hardware:** the Raspberry Pi 4 has no audio input, so sampling needs a USB microphone or audio
-  interface. It can be a different device than the output: a sample is recorded first and played later,
-  so it doesn't matter that their clocks differ slightly.
-- **Input:** a separate `sounddevice.InputStream`, with a sample rate that the device supports. Its
-  callback copies the input into a buffer allocated in advance; 30 seconds of stereo take about 12 MB.
-  `sounds.resample` converts the result to musipi's sample rate.
-- **Saving:** a background thread cuts off the silence at the start, writes a WAV file and assigns it
-  to the pad. The audio thread must never access files.
+- **Gesture:** when a loop is closed, *Record* and the first hit of the next round often come at the same
+  time. A hit therefore only starts sampling if *Record* has been held for half a second and no other pad
+  was hit since. What pressing *Record* has done to the loop is taken back, unless it completed the loop.
+- **Hardware:** the microphone can be a different device than the output. A sample is recorded first and
+  played later, so it doesn't matter that their clocks differ slightly.
+- **Input:** `AudioInput` listens all the time, because opening a microphone takes too long, but only
+  keeps what comes after the pad was hit. It uses musipi's sample rate if the microphone supports it.
+- **Trimming:** the first 0.1 seconds are left out, because the microphone hears the pad being hit. What
+  counts as sound depends on how loud the quietest moments of the recording are.
+- **Saving:** a background thread trims the recording, writes a WAV file and assigns it to the pad in the
+  configuration. The audio thread never accesses files. Existing samples are never overwritten.
 
 ## Open questions
 
@@ -62,10 +64,9 @@ Currently, that hit is simply recorded into the loop.
   [pad-lights.md](pad-lights.md), but they don't change while playing yet.
 - **Should the timing be corrected?** Aligning hits to a grid needs a tempo, which could be derived
   from the length of the first loop.
-- **Should loops survive a restart?** Samples will, because they are files. Loops could be saved too.
+- **Should loops survive a restart?** Samples do, because they are files. Loops could be saved too.
 
 ## Next steps
 
-1. Feedback through the pads' lights.
-2. Audio input and sampling onto pads.
-3. Repeating samples and timing correction, if they are missed.
+1. Feedback through the pads' lights, for loops and sampling.
+2. Repeating samples and timing correction, if they are missed.

@@ -1,4 +1,4 @@
-"""Audio output through PortAudio."""
+"""Audio output and input through PortAudio."""
 
 import logging
 import os
@@ -20,16 +20,29 @@ log = logging.getLogger(__name__)
 
 REALTIME_PRIORITY = 70
 
+# Recording isn't in a hurry, so it uses large blocks and much reserve.
+INPUT_BLOCKSIZE = 1024
+INPUT_LATENCY = 0.1
+MAX_SECONDS = 30
+
 
 class AudioError(MusipiError):
     pass
 
 
 def output_devices() -> list[tuple[int, str]]:
+    return _devices("max_output_channels")
+
+
+def input_devices() -> list[tuple[int, str]]:
+    return _devices("max_input_channels")
+
+
+def _devices(channels: str) -> list[tuple[int, str]]:
     return [
         (index, device["name"])
         for index, device in enumerate(sd.query_devices())
-        if device["max_output_channels"] > 0
+        if device[channels] > 0
     ]
 
 
@@ -38,14 +51,35 @@ def find_output(name: str) -> int | None:
     if not name:
         return None
     devices = output_devices()
-    for index, device in devices:
-        if name.lower() in device.lower():
-            return index
-    available = "\n".join(f"  {device}" for _, device in devices) or "  (none)"
-    raise AudioError(
-        f'No audio output matches "{name}". Set audio.device in the configuration to part of '
-        f'one of these names, or to "" for the system default:\n{available}'
-    )
+    index = _find(devices, name)
+    if index is None:
+        raise AudioError(
+            f'No audio output matches "{name}". Set audio.device in the configuration to part of '
+            f'one of these names, or to "" for the system default:\n{_list(devices)}'
+        )
+    return index
+
+
+def find_input(name: str) -> int:
+    """Index of the first input device whose name contains `name`."""
+    devices = input_devices()
+    if not devices:
+        raise AudioError("no microphone found")
+    index = _find(devices, name)
+    if index is None:
+        raise AudioError(
+            f'no microphone matches "{name}". Set audio.input in the configuration to part of '
+            f'one of these names, or to "" for the first one:\n{_list(devices)}'
+        )
+    return index
+
+
+def _find(devices: list[tuple[int, str]], name: str) -> int | None:
+    return next((index for index, device in devices if name.lower() in device.lower()), None)
+
+
+def _list(devices: list[tuple[int, str]]) -> str:
+    return "\n".join(f"  {device}" for _, device in devices) or "  (none)"
 
 
 class AudioOutput:
@@ -90,6 +124,53 @@ class AudioOutput:
         if status.output_underflow:
             self.underruns += 1
         self._engine.render(out)
+
+
+class AudioInput:
+    """Listens to the microphone all the time, but only keeps what comes after `start`."""
+
+    def __init__(self, settings: Audio) -> None:
+        self._blocks: list[np.ndarray] | None = None  # None while not recording
+        try:
+            index = find_input(settings.input)
+            device = sd.query_devices(index)
+            channels = min(2, device["max_input_channels"])
+            self.samplerate = settings.samplerate
+            try:
+                sd.check_input_settings(index, channels, "float32", samplerate=self.samplerate)
+            except sd.PortAudioError:
+                self.samplerate = int(device["default_samplerate"])
+            self._stream = sd.InputStream(
+                device=index,
+                samplerate=self.samplerate,
+                blocksize=INPUT_BLOCKSIZE,
+                latency=INPUT_LATENCY,
+                channels=channels,
+                dtype="float32",
+                callback=self._callback,
+            )
+            self._stream.start()
+        except (sd.PortAudioError, ValueError) as error:
+            raise AudioError(f"could not open the microphone: {error}") from error
+        log.info("Microphone: %s", device["name"])
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start(self) -> bool:
+        """Start recording. Returns False if the microphone has been disconnected."""
+        self._blocks = [] if self._stream.active else None
+        return self._blocks is not None
+
+    def stop(self) -> np.ndarray | None:
+        """Stop recording and return what was recorded, with one column per channel."""
+        blocks, self._blocks = self._blocks, None
+        return np.concatenate(blocks) if blocks else None
+
+    def _callback(self, data: np.ndarray, _frames: int, _time: object, _status: object) -> None:
+        blocks = self._blocks
+        if blocks is not None and len(blocks) * INPUT_BLOCKSIZE < MAX_SECONDS * self.samplerate:
+            blocks.append(data.copy())
 
 
 def _make_thread_realtime() -> bool:

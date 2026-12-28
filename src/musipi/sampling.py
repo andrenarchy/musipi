@@ -1,0 +1,118 @@
+"""Turns recordings from the microphone into sounds for the pads."""
+
+import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import soundfile
+
+from musipi import config, sounds
+from musipi.audio import AudioInput
+
+log = logging.getLogger(__name__)
+
+FOLDER = "samples"
+
+# The microphone hears the pad being hit, so the first moment is left out.
+SKIP_SECONDS = 0.1
+
+# Recordings that never get louder than this are treated as silence.
+SILENCE = 0.005
+
+# The level is measured in windows of this length. What counts as sound is several times louder
+# than the quietest windows, within these limits relative to the loudest one.
+WINDOW_SECONDS = 0.005
+ABOVE_NOISE = 3
+LOWEST_THRESHOLD, HIGHEST_THRESHOLD = 0.03, 0.25
+
+# How much is kept after the last sound, so that it can fade away.
+TAIL_SECONDS = 0.2
+
+# The level of the loudest moment afterwards, similar to the built-in sounds.
+PEAK = 0.8
+
+
+def trim(recording: np.ndarray, samplerate: int) -> np.ndarray | None:
+    """Cut a recording down to the sound in it, at full level. None if there is no sound."""
+    recording = recording[int(SKIP_SECONDS * samplerate) :]
+    if len(recording) == 0:
+        return None
+    recording = recording - recording.mean(axis=0)  # cheap microphones have a constant offset
+    window = int(WINDOW_SECONDS * samplerate)
+    level = np.maximum.reduceat(np.abs(recording).max(axis=1), np.arange(0, len(recording), window))
+    peak, noise = level.max(), np.percentile(level, 10)
+    if peak < SILENCE:
+        return None
+    threshold = np.clip(ABOVE_NOISE * noise, LOWEST_THRESHOLD * peak, HIGHEST_THRESHOLD * peak)
+    loud = np.flatnonzero(level > threshold)
+    start = max(0, loud[0] - 1) * window
+    end = (loud[-1] + 1) * window + int(TAIL_SECONDS * samplerate)
+    sound = recording[start:end] * (PEAK / peak)
+    fade = np.linspace(0, 1, min(window, len(sound)))[:, None]
+    sound[: len(fade)] *= fade
+    sound[len(sound) - len(fade) :] *= fade[::-1]
+    return sound
+
+
+class Sampler:
+    """Records onto pads: saves the sound as a file and assigns it in the configuration."""
+
+    def __init__(self, audio_input: AudioInput, settings: config.Config) -> None:
+        self._input = audio_input
+        self._settings = settings
+        self._number = 0
+        # Files are processed one after the other, without holding up the pads.
+        self._worker = ThreadPoolExecutor(max_workers=1)
+
+    def start(self, number: int) -> None:
+        self._number = number
+        if self._input.start():
+            log.info("Pad %d: recording", number)
+        else:
+            log.warning("Pad %d: the microphone is gone, reconnect it and restart musipi", number)
+
+    def cancel(self) -> None:
+        self._input.stop()
+        log.info("Pad %d: recording cancelled", self._number)
+
+    def finish(self, use: Callable[[int, str, np.ndarray], None]) -> None:
+        """Stop recording. `use` gets the pad, the name of its new sound and the sound itself."""
+        recording = self._input.stop()
+        if recording is None:
+            log.info("Pad %d: nothing recorded, keeping its sound", self._number)
+        else:
+            self._worker.submit(self._process, self._number, recording, use)
+
+    def close(self) -> None:
+        """Finish saving, then stop listening."""
+        self._worker.shutdown()
+        self._input.close()
+
+    def _process(
+        self, number: int, recording: np.ndarray, use: Callable[[int, str, np.ndarray], None]
+    ) -> None:
+        try:
+            sound = trim(recording, self._input.samplerate)
+            if sound is None:
+                log.info("Pad %d: heard nothing, keeping its sound", number)
+                return
+            path = self._save(sound)
+            name = path.relative_to(self._settings.folder).as_posix()
+            use(number, name, sounds.load(path, self._settings.audio.samplerate))
+            config.assign(self._settings.path, number, name)
+            seconds = len(sound) / self._input.samplerate
+            log.info("Pad %d: plays %s now (%.1f s)", number, name, seconds)
+        except Exception:
+            # Nobody looks at the result of the worker, so this is the only place to report it.
+            log.exception("Pad %d: could not save the recording", number)
+
+    def _save(self, sound: np.ndarray) -> Path:
+        folder = self._settings.folder / FOLDER
+        folder.mkdir(exist_ok=True)
+        number = 1
+        while (path := folder / f"sample-{number:03}.wav").exists():
+            number += 1
+        soundfile.write(path, sound, self._input.samplerate)
+        return path

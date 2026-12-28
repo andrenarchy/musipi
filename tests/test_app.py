@@ -127,6 +127,100 @@ def test_holding_stop_deletes_the_loop(pads, seconds, state):
     assert pads.send(0x99, STOP, 0) is state  # velocity 0 is a release, too
 
 
+class FakeSampler:
+    def __init__(self):
+        self.events = []
+
+    def start(self, number):
+        self.events.append(number)
+
+    def cancel(self):
+        self.events.append("cancel")
+
+    def finish(self, use):
+        self.events.append("finish")
+        self.use = use
+
+
+@pytest.fixture
+def sampler(pads, engine):
+    sampler = FakeSampler()
+    pads.controller = PadController(engine, PADS, SOUNDS, sampler)
+    return sampler
+
+
+SNARE, SILENT = 37, 38
+
+
+def test_holding_record_and_hitting_a_pad_samples(pads, engine, sampler):
+    pads.press(RECORD)
+    pads.now += 0.6
+    assert pads.tap(SNARE) is State.EMPTY
+    assert engine.voices == []
+    assert pads.tap(KICK) is State.EMPTY  # only the first pad is sampled onto
+    assert len(engine.voices) == 1
+    pads.release(RECORD)
+    assert sampler.events == [2, "finish"]
+
+    sound = np.full((48000, 2), 0.2, dtype=np.float32)
+    sampler.use(2, "samples/sample-001.wav", sound)
+    pads.press(SNARE)
+    hit = engine.voices[-1].hit
+    assert (hit.sound is sound, hit.choke) == (True, None)
+    assert hit.gain > 0.5  # the old gain is gone, too
+    assert SOUNDS[2] is not sound
+
+
+def test_pads_without_a_sound_can_be_sampled_onto(pads, engine, sampler):
+    pads.press(RECORD)
+    pads.now += 0.6
+    pads.tap(SILENT)
+    pads.release(RECORD)
+    sampler.use(3, "samples/sample-001.wav", SOUNDS[1])
+    pads.tap(SILENT)
+    assert len(engine.voices) == 1
+
+
+def test_hits_shortly_after_record_belong_to_the_loop(pads, engine, sampler):
+    pads.press(RECORD)
+    pads.now += 0.1
+    assert pads.tap(KICK) is State.RECORDING
+    pads.now += 1
+    pads.tap(SNARE)  # record is still held, but in the middle of playing
+    assert pads.release(RECORD) is State.RECORDING
+    assert len(engine.looper.layers[0]) == 2
+    assert sampler.events == []
+
+
+def test_sampling_leaves_the_loop_as_it_was(pads, engine, sampler):
+    for note in (RECORD, KICK, RECORD):
+        pads.tap(note)
+    pads.press(RECORD)
+    pads.now += 0.6
+    assert pads.tap(SNARE) is State.PLAYING
+    assert pads.release(RECORD) is State.PLAYING
+    assert len(engine.looper.layers) == 1
+
+
+def test_stop_cancels_sampling(pads, engine, sampler):
+    for note in (RECORD, KICK, RECORD):
+        pads.tap(note)
+    pads.press(RECORD)
+    pads.now += 0.6
+    pads.tap(SNARE)
+    pads.tap(STOP)
+    assert pads.release(RECORD) is State.PLAYING
+    assert len(engine.looper.layers) == 1
+    assert sampler.events == [2, "cancel"]
+
+
+def test_without_a_microphone_every_hit_is_played(pads, engine):
+    pads.press(RECORD)
+    pads.now += 0.6
+    assert pads.tap(KICK) is State.RECORDING
+    assert len(engine.voices) == 1
+
+
 def test_unreadable_files_silence_only_their_pad(tmp_path, caplog):
     (tmp_path / "noise.wav").write_text("not audio")
     path = tmp_path / "config.toml"

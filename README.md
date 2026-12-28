@@ -3,8 +3,8 @@
 Music pad for Raspberry Pi (drum pad, loop station)
 
 musipi turns a Raspberry Pi and a USB MIDI pad controller into a drum machine: hit a pad, hear a
-drum, record what you play as a loop, and add more layers on top. It runs without a screen and starts
-at boot. Sampling from a microphone or instrument is planned, see
+drum, record what you play as a loop, and add more layers on top. With a USB microphone, you can record
+your own sounds onto the pads. It runs without a screen and starts at boot. The design is explained in
 [docs/loop-station.md](docs/loop-station.md).
 
 > **Status:** works on a Raspberry Pi 4 with the headphone jack and a Donner Starrypad Mini.
@@ -16,7 +16,8 @@ at boot. Sampling from a microphone or instrument is planned, see
 - Donner Starrypad Mini, connected by USB. Other controllers with 16 pads that send notes should
   work as well.
 - Headphones or speakers on the headphone jack. A USB audio interface will have lower latency and
-  better sound. Sampling is planned and will need a USB microphone or an interface with an input.
+  better sound.
+- Optional: a USB microphone, or an audio interface with an input, for sampling.
 
 ## Installation
 
@@ -81,6 +82,24 @@ Hitting a pad harder makes it louder. The volume returns to its configured value
 
 musipi prints what the loop is doing, for example `Loop: recording`. Loops are gone after a restart.
 
+## Sampling
+
+With a USB microphone, any drum pad can get a new sound:
+
+1. Hold *Record* for at least half a second.
+2. While holding it, hit the pad. It stays silent; if you hear its drum, you were too fast.
+3. Make your sound, for up to 30 seconds, then let go of *Record*.
+
+The pad plays the new sound a moment later. musipi cuts off the silence around it and brings it to the
+same level as the drums. Pressing *Stop* before letting go of *Record* cancels the recording.
+
+- The microphone also hears what is playing, so use headphones or stop the loop first.
+- A loop that is playing continues, and keeps the pad's old sound where it was already used.
+- Samples are kept in `~/.config/musipi/samples`, also those that are not used any more.
+  `musipi assign 1 kick` gives a pad its drum back.
+- The microphone has to be connected when musipi starts. If there are several, set `input` in the
+  `[audio]` section of the configuration.
+
 ## Sounds
 
 Pads are numbered from 1 (bottom left) to 16 (top right).
@@ -133,6 +152,9 @@ chunks of 10 ms. With a USB audio interface, also try a `blocksize` of 128.
 - `musipi devices` lists the MIDI inputs and audio outputs that musipi can see.
 - If the pads don't get their colors, the log says why. musipi only knows the controller's first preset:
   if you use another one, switch to the first and run `musipi learn` again.
+- If a pad doesn't get its new sound, look at the log. "Sampling is off" means that musipi has not
+  found the microphone, "heard nothing" that the recording was too quiet. `alsamixer` can raise the
+  level of the microphone (F6 selects the sound card, F4 shows its input).
 - `musipi monitor` prints everything the controller sends. If pads don't send `note on`, the
   controller is probably in a different preset.
 - "Could not open the audio output" usually means that musipi is already running as a service. Stop
@@ -158,7 +180,8 @@ uv run musipi run    # should also work on a Mac or PC with device = "" in the [
 | `sounds.py`    | Synthesizes the built-in sounds, loads audio files           |
 | `midi.py`      | Receives MIDI messages, handles plugging and unplugging      |
 | `lights.py`    | Sets the colors of the Starrypad Mini's pads                 |
-| `audio.py`     | Passes the engine's output to the sound card                 |
+| `audio.py`     | Passes the engine's output to the sound card, listens to the microphone |
+| `sampling.py`  | Turns recordings into sounds and saves them                  |
 | `app.py`       | Connects pads to sounds and actions                          |
 | `config.py`    | Reads and edits the configuration file                       |
 | `soundfont.py` | Renders SoundFont drums to WAV files                         |
