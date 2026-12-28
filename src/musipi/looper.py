@@ -34,7 +34,7 @@ class Looper:
         self.layers: list[list[tuple[int, Hit]]] = []  # hits with their frame in the loop
         self.length = 0  # in frames, set when the first layer is complete
         self.position = 0
-        self._restarted = False  # whether the last `record` started a stopped loop
+        self._restarted = False  # whether the last `record` has started a stopped loop
         self._live: list[Hit] = []  # recorded in this block, so they are playing already
 
     def record(self) -> None:
@@ -55,22 +55,18 @@ class Looper:
                 self._finish_layer()
                 self.state = State.PLAYING
             case State.STOPPED:
-                self.position = 0
-                self.state = State.PLAYING
+                self.play()
+                self.layers.append([])
+                self.state = State.ADDING
 
-    def cancel_record(self) -> None:
-        """Take back what the last `record` has started, if nothing was recorded since."""
-        match self.state:
-            case State.READY:
-                self.state = State.EMPTY
-            case State.ADDING if not self.layers[-1]:
-                self._finish_layer()
-                self.state = State.PLAYING
-            case State.PLAYING if self._restarted:
-                self.state = State.STOPPED
+    def play(self) -> None:
+        """Start a stopped loop from the beginning."""
+        if self.state is State.STOPPED:
+            self.position = 0
+            self.state = State.PLAYING
 
     def stop(self) -> None:
-        """Stop, but keep the loop. `record` starts it again."""
+        """Stop, but keep the loop."""
         match self.state:
             case State.RECORDING if self.position > 0:
                 self._close()
@@ -82,14 +78,18 @@ class Looper:
                 self.state = State.STOPPED
 
     def undo(self) -> None:
-        """Remove the last layer. Without any layers left, the loop is gone."""
-        self._finish_layer()
+        """Remove the last layer. Without any layers left, the loop is gone.
+
+        The record pad is held for this, so what pressing it has started is taken back as well.
+        """
+        if self.state is State.ADDING:
+            untouched = not self.layers[-1]
+            self._finish_layer()
+            self.state = State.STOPPED if untouched and self._restarted else State.PLAYING
         if self.layers:
             self.layers.pop()
         if not self.layers:
             self.delete()
-        elif self.state is State.ADDING:
-            self.state = State.PLAYING
 
     def delete(self) -> None:
         self.layers.clear()

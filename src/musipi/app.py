@@ -4,7 +4,6 @@ import gc
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 
 import numpy as np
 
@@ -18,28 +17,27 @@ from musipi.sampling import Sampler
 
 log = logging.getLogger(__name__)
 
-# Red, green and blue. The volume pads differ in brightness.
+# Red, green and blue.
 ACTION_COLORS: dict[str, lights.Color] = {
-    "volume-down": (0, 40, 0),
-    "volume-up": (0, 250, 0),
+    "volume": (0, 160, 160),
     "record": (250, 0, 0),
+    "mic": (250, 0, 120),
     "stop": (250, 160, 0),
+    "volume-down": (0, 40, 40),
+    "volume-up": (0, 250, 250),
 }
 DRUM_COLOR: lights.Color = (90, 0, 250)
 
 VOLUME_STEP = 0.05
+TICK_SECONDS = 0.02
 POLL_SECONDS = 0.5
 
 # Holding the stop pad for this long deletes the loop.
 HOLD_SECONDS = 1.0
 
-# A pad hit after holding the record pad for this long gets a new sound. When it is hit
-# earlier, it is part of the music: the end of a loop is often also the first hit of the next.
-SAMPLE_HOLD_SECONDS = 0.5
-
 
 class PadController:
-    """Translates pad hits into calls to the engine."""
+    """Translates pad hits into calls to the engine and the sampler."""
 
     def __init__(
         self,
@@ -49,77 +47,111 @@ class PadController:
         sampler: Sampler | None = None,
     ) -> None:
         self._engine = engine
-        self._pads = {pad.note: (number, pad) for number, pad in pads.items()}
+        self._pads = dict(pads)
+        self._numbers = {pad.note: number for number, pad in pads.items()}
         self._sounds = dict(pad_sounds)
         self._sampler = sampler
         self._sampling = False
+        self._replaced: list[tuple[int, Pad, np.ndarray | None]] = []  # by samples, for undo
         self._held: dict[str, float] = {}  # actions of the pads held down, and since when
-        self._played = False  # whether a sound was played since record was pressed
 
     def handle(self, message: Sequence[int]) -> None:
         hit = note_on(message)
         if hit is None:
-            _, pad = self._pads.get(note_off(message), (None, None))
+            pad = self._pads.get(self._numbers.get(note_off(message)))
             if pad is not None and pad.action is not None:
                 self._release(pad.action)
             return
         note, velocity = hit
-        if note not in self._pads:
+        if note not in self._numbers:
             log.info("No pad uses note %d, run `musipi learn` to set up the pads", note)
             return
-        number, pad = self._pads[note]
+        number = self._numbers[note]
+        pad = self._pads[number]
         if pad.action is not None:
             self._press(pad.action)
-        elif self._sampler is not None and self._record_held():
-            self._engine.cancel_record()
+        elif "volume" in self._held:
+            self._set_volume(self._level(number))
+        elif "mic" in self._held and self._sampler is not None and not self._sampling:
+            self._sampling = True
             self._sampler.start(number)
-            self._sampling = self._played = True
-        else:
-            self._played = True
-            if number in self._sounds:
-                gain = pad.gain * (velocity / 127) ** 1.5
-                self._engine.trigger(self._sounds[number], gain, pad.choke)
+        elif number in self._sounds:
+            gain = pad.gain * (velocity / 127) ** 1.5
+            self._engine.trigger(self._sounds[number], gain, pad.choke)
 
-    def _record_held(self) -> bool:
-        """Whether the record pad is held on purpose, not just pressed while playing."""
-        pressed = self._held.get("record")
-        held_long = pressed is not None and time.monotonic() - pressed >= SAMPLE_HOLD_SECONDS
-        return held_long and not self._played
+    def tick(self) -> None:
+        """Do what depends on how long a pad is held. Has to be called regularly."""
+        pressed = self._held.get("stop")
+        if pressed is not None and time.monotonic() - pressed >= HOLD_SECONDS:
+            self._held.pop("stop", None)
+            self._engine.delete_loop()
 
-    def _use_sample(self, number: int, name: str, sound: np.ndarray) -> None:
-        self._sounds[number] = sound
-        for note, (other, pad) in self._pads.items():
-            if other == number:
-                self._pads[note] = number, replace(pad, sound=name, gain=1.0, choke=None)
+    def reset(self) -> None:
+        """Forget which pads are held, because a new controller doesn't tell about their release."""
+        self._held.clear()
+        self._cancel_sampling()
 
     def _press(self, action: str) -> None:
         match action:
             case "volume-down":
-                log.info("Volume %.0f%%", self._engine.change_volume(-VOLUME_STEP) * 100)
+                self._set_volume(self._engine.volume - VOLUME_STEP)
             case "volume-up":
-                log.info("Volume %.0f%%", self._engine.change_volume(VOLUME_STEP) * 100)
+                self._set_volume(self._engine.volume + VOLUME_STEP)
+            case "record":
+                self._engine.record()
+            case "mic" if self._sampler is None:
+                log.info("There is no microphone. Connect one and restart musipi")
             case "stop" if self._sampling:
-                self._sampling = False
-                self._sampler.cancel()
+                self._cancel_sampling()
+                return  # the loop must not be deleted if stop is held for longer
+            case "stop" if "mic" in self._held and self._sampler is not None:
+                self._sampler.undo(self._restore_sound)
                 return
             case "stop" if "record" in self._held:
                 self._engine.undo()
-                return  # don't delete the loop if stop is held for longer
+                return
             case "stop":
-                self._engine.stop()
-            case "record":
-                self._engine.record()
-                self._played = False
+                self._engine.play_or_stop()
         self._held[action] = time.monotonic()
 
     def _release(self, action: str) -> None:
-        pressed = self._held.pop(action, None)
-        held_long = pressed is not None and time.monotonic() - pressed >= HOLD_SECONDS
-        if action == "stop" and held_long:
-            self._engine.delete_loop()
-        if action == "record" and self._sampling:
+        self._held.pop(action, None)
+        if action == "mic" and self._sampling:
             self._sampling = False
             self._sampler.finish(self._use_sample)
+
+    def _cancel_sampling(self) -> None:
+        if self._sampling:
+            self._sampling = False
+            self._sampler.cancel()
+
+    def _set_volume(self, volume: float) -> None:
+        self._engine.set_volume(volume)
+        log.info("Volume %.0f%%", self._engine.volume * 100)
+
+    def _level(self, number: int) -> float:
+        """The volume that a pad stands for while the volume pad is held."""
+        drums = sorted(other for other, pad in self._pads.items() if pad.action is None)
+        return (drums.index(number) + 1) / len(drums)
+
+    # Called by the sampler, one after the other
+
+    def _use_sample(self, number: int, name: str, sound: np.ndarray) -> None:
+        self._replaced.append((number, self._pads[number], self._sounds.get(number)))
+        self._sounds[number] = sound
+        self._pads[number] = Pad(note=self._pads[number].note, sound=name)
+
+    def _restore_sound(self) -> tuple[int, Pad] | None:
+        """Give the last pad that was sampled onto its previous sound back."""
+        if not self._replaced:
+            return None
+        number, pad, sound = self._replaced.pop()
+        self._pads[number] = pad
+        if sound is None:
+            del self._sounds[number]
+        else:
+            self._sounds[number] = sound
+        return number, pad
 
 
 def load_sounds(config: Config) -> dict[int, np.ndarray]:
@@ -153,13 +185,18 @@ def run(config: Config) -> None:
     engine = Engine(config.audio.samplerate, config.audio.volume)
     sampler = _open_sampler(config)
     controller = PadController(engine, config.pads, load_sounds(config), sampler)
-    midi = MidiInput(config.midi.device, controller.handle, lambda: light_pads(config.pads))
+
+    def on_connect() -> None:
+        controller.reset()
+        light_pads(config.pads)
+
+    midi = MidiInput(config.midi.device, controller.handle, on_connect)
     # Exempt everything loaded so far from garbage collection to keep its pauses short.
     gc.collect()
     gc.freeze()
     try:
         with AudioOutput(config.audio, engine) as output:
-            _supervise(output, midi, engine.looper)
+            _supervise(output, midi, controller, engine.looper)
     finally:
         midi.close()
         if sampler is not None:
@@ -174,20 +211,27 @@ def _open_sampler(config: Config) -> Sampler | None:
         return None
 
 
-def _supervise(output: AudioOutput, midi: MidiInput, looper: Looper) -> None:
-    underruns, realtime, loop = 0, None, looper.state
+def _supervise(
+    output: AudioOutput, midi: MidiInput, controller: PadController, looper: Looper
+) -> None:
+    underruns, realtime, loop, next_poll = 0, None, looper.state, 0.0
     while output.active:
-        midi.poll()
-        if output.realtime is not realtime:
-            realtime = output.realtime
-            if not realtime:
-                log.info("Playing without realtime priority, see the README if you hear dropouts")
+        controller.tick()
         if looper.state is not loop:
             loop = looper.state
             log.info("Loop: %s", loop.value)
-        _warn_about_dropouts(output.underruns - underruns)
-        underruns = output.underruns
-        time.sleep(POLL_SECONDS)
+        if time.monotonic() >= next_poll:
+            next_poll = time.monotonic() + POLL_SECONDS
+            midi.poll()
+            if output.realtime is not realtime:
+                realtime = output.realtime
+                if not realtime:
+                    log.info(
+                        "Playing without realtime priority, see the README if you hear dropouts"
+                    )
+            _warn_about_dropouts(output.underruns - underruns)
+            underruns = output.underruns
+        time.sleep(TICK_SECONDS)
     raise AudioError("The audio output stopped unexpectedly")
 
 

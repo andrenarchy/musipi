@@ -13,7 +13,7 @@ import tomlkit
 from musipi import MusipiError
 from musipi.sounds import BUILTIN
 
-ACTIONS = ("volume-down", "volume-up", "stop", "record")
+ACTIONS = ("volume", "record", "mic", "stop", "volume-down", "volume-up")
 PAD_NUMBERS = range(1, 17)
 BUILTIN_KIT = "builtin"
 

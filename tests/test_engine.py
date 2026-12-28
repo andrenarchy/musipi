@@ -83,7 +83,7 @@ def test_choke_fades_out_only_the_same_group(engine):
 def test_fade_spans_small_blocks(engine):
     engine.trigger(constant(5000))
     render(engine, 64)
-    engine.stop()
+    engine.play_or_stop()
     out = np.concatenate([render(engine, 64) for _ in range(5)])[:, 0]
     assert (np.diff(out[:FADE]) < 0).all()
     assert not out[FADE:].any()
@@ -92,7 +92,7 @@ def test_fade_spans_small_blocks(engine):
 
 def test_stop_keeps_later_hits(engine):
     engine.trigger(constant(5000, 0.1))
-    engine.stop()
+    engine.play_or_stop()
     engine.trigger(constant(5000, 0.2))
     render(engine)
     np.testing.assert_allclose(render(engine), 0.2, atol=1e-6)
@@ -107,14 +107,16 @@ def test_oldest_sound_makes_room(engine):
 
 
 def test_volume_is_limited_and_changes_without_steps(engine):
-    assert engine.change_volume(0.5) == 1.0
+    engine.set_volume(1.5)
+    assert engine.volume == 1.0
     engine.trigger(constant(5000))
     render(engine)
-    assert engine.change_volume(-0.5) == 0.5
+    engine.set_volume(0.5)
     out = render(engine)[:, 0]
     assert np.abs(np.diff(out)).max() < 0.001
     np.testing.assert_allclose(render(engine), 0.1 * 0.25, atol=1e-6)
-    assert engine.change_volume(-2) == 0
+    engine.set_volume(-1)
+    assert engine.volume == 0
 
 
 def test_loop_repeats_exactly_what_was_heard(engine):
@@ -139,17 +141,19 @@ def test_loop_repeats_exactly_what_was_heard(engine):
         np.testing.assert_array_equal(play_pattern(live=False), heard)
 
 
-def test_stop_silences_the_loop_and_record_resumes_it(engine):
+def test_stopping_starting_and_deleting_the_loop(engine):
     engine.record()
     engine.trigger(constant(256))
     render(engine)
     engine.record()
     assert render(engine).any()
-    engine.stop()
+    engine.play_or_stop()
     render(engine)
     assert not render(engine).any()
-    engine.record()
+    engine.play_or_stop()
     assert render(engine).any()
-    engine.delete_loop()
+    engine.trigger(constant(48000))
+    render(engine)
+    engine.delete_loop()  # silences everything as well
     render(engine)
     assert not render(engine).any()

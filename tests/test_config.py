@@ -16,9 +16,9 @@ def test_defaults_are_created(path):
     assert sorted(loaded.pads) == list(range(1, 17))
     assert loaded.pads[1] == Pad(note=36, sound="kick")
     assert [loaded.pads[n].action for n in range(13, 17)] == [
-        "volume-down",
-        "volume-up",
+        "volume",
         "record",
+        "mic",
         "stop",
     ]
 

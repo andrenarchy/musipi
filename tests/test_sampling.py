@@ -104,7 +104,7 @@ def test_pads_keep_their_sound_if_nothing_was_recorded(settings, caplog):
 def test_problems_with_saving_are_logged(settings, caplog):
     (settings.folder / sampling.FOLDER).write_text("a file where the folder should be")
     assert sample(settings, recording()) == []
-    assert "Pad 3: could not save the recording" in caplog.text
+    assert "Could not save the sound of a pad" in caplog.text
 
 
 def test_missing_microphone_is_reported(settings, caplog):
@@ -114,3 +114,19 @@ def test_missing_microphone_is_reported(settings, caplog):
     sampler.start(3)
     sampler.close()
     assert "the microphone is gone" in caplog.text
+
+
+def test_undo_is_permanent_as_well(settings, caplog):
+    caplog.set_level("INFO")
+    before = config.load(settings.path)
+    sampler = Sampler(FakeInput(), settings)
+    sampler._input.recorded = recording()
+    sampler.start(3)
+    sampler.finish(lambda *_: None)
+    sampler.undo(lambda: (3, before.pads[3]))
+    sampler.undo(lambda: None)
+    sampler.close()
+    assert config.load(settings.path) == before
+    assert before.pads[3].choke == "hat"
+    assert "Pad 3: plays closed-hat again" in caplog.text
+    assert "No pad was recorded onto" in caplog.text

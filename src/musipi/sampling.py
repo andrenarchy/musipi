@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import soundfile
@@ -83,30 +84,49 @@ class Sampler:
         if recording is None:
             log.info("Pad %d: nothing recorded, keeping its sound", self._number)
         else:
-            self._worker.submit(self._process, self._number, recording, use)
+            self._submit(self._process, self._number, recording, use)
+
+    def undo(self, restore: Callable[[], tuple[int, config.Pad] | None]) -> None:
+        """Make the result of `restore`, a pad and its previous settings, permanent."""
+        self._submit(self._restore, restore)
 
     def close(self) -> None:
         """Finish saving, then stop listening."""
         self._worker.shutdown()
         self._input.close()
 
+    def _submit(self, function: Callable[..., None], *arguments: Any) -> None:
+        def run() -> None:
+            try:
+                function(*arguments)
+            except Exception:
+                # Nobody looks at the result of the worker, so report it here.
+                log.exception("Could not save the sound of a pad")
+
+        self._worker.submit(run)
+
     def _process(
         self, number: int, recording: np.ndarray, use: Callable[[int, str, np.ndarray], None]
     ) -> None:
-        try:
-            sound = trim(recording, self._input.samplerate)
-            if sound is None:
-                log.info("Pad %d: heard nothing, keeping its sound", number)
-                return
-            path = self._save(sound)
-            name = path.relative_to(self._settings.folder).as_posix()
-            use(number, name, sounds.load(path, self._settings.audio.samplerate))
-            config.assign(self._settings.path, number, name)
-            seconds = len(sound) / self._input.samplerate
-            log.info("Pad %d: plays %s now (%.1f s)", number, name, seconds)
-        except Exception:
-            # Nobody looks at the result of the worker, so this is the only place to report it.
-            log.exception("Pad %d: could not save the recording", number)
+        sound = trim(recording, self._input.samplerate)
+        if sound is None:
+            log.info("Pad %d: heard nothing, keeping its sound", number)
+            return
+        path = self._save(sound)
+        name = path.relative_to(self._settings.folder).as_posix()
+        use(number, name, sounds.load(path, self._settings.audio.samplerate))
+        config.assign(self._settings.path, number, name)
+        seconds = len(sound) / self._input.samplerate
+        log.info("Pad %d: plays %s now (%.1f s)", number, name, seconds)
+
+    def _restore(self, restore: Callable[[], tuple[int, config.Pad] | None]) -> None:
+        restored = restore()
+        if restored is None:
+            log.info("No pad was recorded onto since musipi was started")
+            return
+        number, pad = restored
+        config.set_pad(self._settings.path, number, pad)
+        log.info("Pad %d: plays %s again", number, pad.sound or "nothing")
 
     def _save(self, sound: np.ndarray) -> Path:
         folder = self._settings.folder / FOLDER

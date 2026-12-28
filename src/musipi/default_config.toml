@@ -36,7 +36,8 @@ kit = "builtin"
 # sound   a sound name or the path of an audio file
 # gain    loudness of the sound, 1.0 if left out
 # choke   sounds with the same choke name cut each other off
-# action  instead of a sound: "volume-down", "volume-up", "stop" or "record"
+# action  instead of a sound: "volume", "record", "mic" or "stop" (which also starts the loop),
+#         or "volume-down" and "volume-up" for two pads that change the volume in steps
 [pads]
 1 = { note = 36, sound = "kick" }
 2 = { note = 37, sound = "snare" }
@@ -50,7 +51,7 @@ kit = "builtin"
 10 = { note = 45, sound = "ride" }
 11 = { note = 46, sound = "rim" }
 12 = { note = 47, sound = "cowbell" }
-13 = { note = 48, action = "volume-down" }
-14 = { note = 49, action = "volume-up" }
-15 = { note = 50, action = "record" }
+13 = { note = 48, action = "volume" }
+14 = { note = 49, action = "record" }
+15 = { note = 50, action = "mic" }
 16 = { note = 51, action = "stop" }

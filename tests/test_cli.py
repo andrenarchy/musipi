@@ -79,7 +79,7 @@ def test_kit_rejects_broken_soundfonts(musipi, path, tmp_path):
 def test_pads_and_service(musipi, path, capsys):
     musipi("pads")
     output = capsys.readouterr().out
-    assert output.index("[volume-down]") < output.index("crash") < output.index("kick")
+    assert output.index("[volume]") < output.index("crash") < output.index("kick")
     musipi("service")
     assert f"-m musipi --config {path} run" in capsys.readouterr().out
 

@@ -112,7 +112,7 @@ def test_stopped_loop_starts_again_from_the_beginning(loop):
     loop.stop()
     assert loop.state is State.STOPPED
     assert play(loop, KICK, None) == [[], []]
-    loop.record()
+    loop.play()
     assert play(loop, *[None] * 4) == [[KICK], [], [SNARE], []]
 
 
@@ -159,30 +159,36 @@ def test_no_hit_is_lost_or_doubled_with_changing_block_sizes(looper):
     assert due == [KICK, SNARE] * 5
 
 
-def test_cancelling_what_record_has_started(looper):
-    looper.record()
-    looper.cancel_record()
+def test_playing_and_recording_a_stopped_loop(loop):
+    loop.stop()
+    loop.play()
+    assert (loop.state, loop.position) == (State.PLAYING, 0)
+    loop.stop()
+    loop.record()
+    assert loop.state is State.ADDING
+    assert play(loop, HAT, None, None, None) == [[KICK], [], [SNARE], []]
+    loop.record()
+    assert play(loop, None) == [[KICK, HAT]]
+
+
+def test_play_needs_a_stopped_loop(looper):
+    looper.play()
     assert looper.state is State.EMPTY
 
-    looper.record()
-    play(looper, KICK, None)
-    looper.record()
-    looper.cancel_record()  # the loop is complete, so there is nothing to take back
-    assert looper.state is State.PLAYING
 
-    looper.record()
-    looper.cancel_record()
-    assert (looper.state, len(looper.layers)) == (State.PLAYING, 1)
-
-    looper.stop()
-    looper.record()
-    play(looper, None)
-    looper.cancel_record()
-    assert (looper.state, len(looper.layers)) == (State.STOPPED, 1)
-
-
-def test_cancelling_keeps_what_was_recorded(loop):
+def test_undo_takes_back_the_press_of_record_that_belongs_to_it(loop):
     loop.record()
     play(loop, HAT)
-    loop.cancel_record()
-    assert (loop.state, len(loop.layers)) == (State.ADDING, 2)
+    loop.record()
+
+    loop.record()  # pressed and held to undo
+    loop.undo()
+    assert (loop.state, len(loop.layers)) == (State.PLAYING, 1)
+
+    loop.record()
+    play(loop, HAT)
+    loop.record()
+    loop.stop()
+    loop.record()
+    loop.undo()
+    assert (loop.state, len(loop.layers)) == (State.STOPPED, 1)

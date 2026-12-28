@@ -12,7 +12,7 @@ from functools import partial
 
 import numpy as np
 
-from musipi.looper import Hit, Looper
+from musipi.looper import Hit, Looper, State
 
 # Cutting a sound off abruptly clicks, so stopped voices fade out over 5 ms.
 FADE_SECONDS = 0.005
@@ -46,25 +46,21 @@ class Engine:
         """Play a sound. It cuts off sounds that are playing in the same choke group."""
         self._commands.append(partial(self._play_live, Hit(sound, gain, choke)))
 
-    def stop(self) -> None:
-        """Silence everything and stop the loop."""
-        self._commands.append(self._stop)
+    def play_or_stop(self) -> None:
+        """Start the loop if it is stopped, otherwise stop it and silence everything."""
+        self._commands.append(self._play_or_stop)
 
     def record(self) -> None:
         self._commands.append(self.looper.record)
-
-    def cancel_record(self) -> None:
-        self._commands.append(self.looper.cancel_record)
 
     def undo(self) -> None:
         self._commands.append(self.looper.undo)
 
     def delete_loop(self) -> None:
-        self._commands.append(self.looper.delete)
+        self._commands.append(self._delete_loop)
 
-    def change_volume(self, delta: float) -> float:
-        self.volume = round(min(1.0, max(0.0, self.volume + delta)), 3)
-        return self.volume
+    def set_volume(self, volume: float) -> None:
+        self.volume = round(min(1.0, max(0.0, volume)), 3)
 
     # Called from the audio thread
 
@@ -90,8 +86,18 @@ class Engine:
                 self._fade_out(voice)
         self.voices.append(Voice(hit))
 
-    def _stop(self) -> None:
-        self.looper.stop()
+    def _play_or_stop(self) -> None:
+        if self.looper.state is State.STOPPED:
+            self.looper.play()
+        else:
+            self.looper.stop()
+            self._silence()
+
+    def _delete_loop(self) -> None:
+        self.looper.delete()
+        self._silence()
+
+    def _silence(self) -> None:
         for voice in self.voices:
             self._fade_out(voice)
 
