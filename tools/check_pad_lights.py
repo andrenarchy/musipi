@@ -14,6 +14,7 @@ import rtmidi
 
 PORT = "STARRYPAD MINI-Private"
 TIMEOUT = 2.0  # seconds to wait for an answer
+HIT_TIMEOUT = 30.0
 WRITE_INTERVAL = 0.005  # the controller loses messages that follow each other immediately
 
 IDENTIFY, WRITE, READ = 0x11, 0x22, 0x23
@@ -21,8 +22,8 @@ IDENTIFY, WRITE, READ = 0x11, 0x22, 0x23
 # What is being read or written
 STATUS, PRESETS = 4, 5
 
-PADS = 16
-PRESET_SIZE, BANK_SIZE, PAD_SIZE = 4723, 672, 42
+PADS, BANKS = 16, 7
+PAD_SIZES = (26, 42)  # bytes of settings for each pad, in firmware 001 and 010
 CHANNEL, NOTE, COLOR = 1, 2, 5  # positions within the settings of a pad
 
 Color = tuple[int, int, int]
@@ -78,6 +79,21 @@ class Controller:
         self._output.send_message(encode(READ, where))
         return self._answer(READ, where)
 
+    def wait_for_hit(self) -> tuple[int, int]:
+        """The (channel, note) of the next pad that is hit."""
+        while self._input.get_message():
+            pass  # Forget earlier hits
+        deadline = time.monotonic() + HIT_TIMEOUT
+        while time.monotonic() < deadline:
+            event = self._input.get_message()
+            if event is None:
+                time.sleep(0.001)
+                continue
+            message, _delta = event
+            if message[0] & 0xF0 == 0x90 and message[2] > 0:
+                return message[0] & 0x0F, message[1]
+        raise CheckError("No hit received. Nothing changed.")
+
     def write_color(self, address: int, color: Color) -> None:
         self._output.send_message(encode(WRITE, location(PRESETS, address, 3) + bytes(color)))
         time.sleep(WRITE_INTERVAL)
@@ -101,23 +117,41 @@ class Controller:
         )
 
 
-def read_pads(controller: Controller, bank_address: int) -> list[bytes]:
-    bank = controller.read(PRESETS, bank_address, BANK_SIZE)
-    if len(bank) != BANK_SIZE:
-        raise CheckError(f"Expected {BANK_SIZE} bytes of pad settings, got {len(bank)}")
-    return [bank[i * PAD_SIZE :][:PAD_SIZE] for i in range(PADS)]
+def read_bank(controller: Controller, bank: int, pad_size: int) -> list[bytes]:
+    """The settings of each pad in a bank of the first preset."""
+    size = PADS * pad_size
+    settings = controller.read(PRESETS, bank * size, size)
+    if len(settings) != size:
+        raise CheckError(f"Expected {size} bytes of pad settings, got {len(settings)}")
+    return [settings[i * pad_size :][:pad_size] for i in range(PADS)]
 
 
-def show(controller: Controller, bank_address: int, colors: list[Color]) -> bool:
-    """Set the colors of all pads. Returns whether the controller has accepted them."""
+def find_pad_size(controller: Controller) -> int:
+    """The size of a pad's settings differs between firmware versions."""
+    for pad_size in PAD_SIZES:
+        pads = read_bank(controller, 0, pad_size)
+        notes = {pad[NOTE] for pad in pads if pad[CHANNEL] < 16 and pad[NOTE] < 128}
+        if len(notes) == PADS:
+            return pad_size
+    settings = controller.read(PRESETS, 0, PADS * max(PAD_SIZES))
+    raise CheckError(f"Unknown layout of the settings. Nothing changed.\n{settings.hex(' ')}")
+
+
+def show(controller: Controller, bank: int, colors: list[Color], pads: list[bytes]) -> bool:
+    """Set the colors of all pads. Returns whether that, and nothing else, has changed."""
+    pad_size = len(pads[0])
     for i, color in enumerate(colors):
-        controller.write_color(bank_address + i * PAD_SIZE + COLOR, color)
+        controller.write_color((bank * PADS + i) * pad_size + COLOR, color)
     time.sleep(0.05)
-    return colors_of(read_pads(controller, bank_address)) == colors
+    expected = [
+        pad[:COLOR] + bytes(color) + pad[COLOR + 3 :]
+        for pad, color in zip(pads, colors, strict=True)
+    ]
+    return read_bank(controller, bank, pad_size) == expected
 
 
-def colors_of(pads: list[bytes]) -> list[Color]:
-    return [tuple(pad[COLOR : COLOR + 3]) for pad in pads]
+def channel_note(pad: bytes) -> bytes:
+    return pad[CHANNEL : NOTE + 1]
 
 
 def rainbow() -> list[Color]:
@@ -127,32 +161,37 @@ def rainbow() -> list[Color]:
 
 def check() -> None:
     controller = Controller()
-    identity = controller.identify()
-    print(f"Controller: {identity.decode('ascii', 'replace')!r} ({identity.hex(' ')})")
+    print(f"Controller: {controller.identify().decode('ascii', 'replace').rstrip(chr(0))}")
+    print(f"Status: {controller.read(STATUS, 0, 12).hex(' ')}")
 
-    status = controller.read(STATUS, 0, 12)
-    print(f"Status: {status.hex(' ')}")
-    preset = status[7]
-    if preset > 3 or status[8 + preset] > 6:
-        raise CheckError("Unknown status, so it is unclear where the colors are. Nothing changed.")
-    bank = status[8 + preset]
-    print(f"Preset {preset + 1}, bank {bank + 1}")
+    pad_size = find_pad_size(controller)
+    banks = [read_bank(controller, bank, pad_size) for bank in range(BANKS)]
+    print(f"Settings: {pad_size} bytes per pad")
+    for i, pads in enumerate(banks, start=1):
+        print(f"  Bank {i}: notes {pads[0][NOTE]} to {pads[-1][NOTE]}")
 
-    bank_address = preset * PRESET_SIZE + bank * BANK_SIZE
-    pads = read_pads(controller, bank_address)
-    original = colors_of(pads)
-    for i, (pad, color) in enumerate(zip(pads, original, strict=True), start=1):
-        print(
-            f"  Pad {i:2}: channel {pad[CHANNEL] + 1:2}, note {pad[NOTE]:3}, "
-            f"color #{bytes(color).hex()}"
-        )
+    print("\nPlease hit a pad.")
+    channel, note = controller.wait_for_hit()
+    print(f"Hit: channel {channel + 1}, note {note}")
+    matching = [
+        i for i, pads in enumerate(banks) if bytes([channel, note]) in map(channel_note, pads)
+    ]
+    if not matching:
+        raise CheckError("This note is not in the settings of the first preset. Nothing changed.")
+    bank = matching[0]
+    pads = banks[bank]
+    original = [tuple(pad[COLOR : COLOR + 3]) for pad in pads]
+    print(f"Bank {bank + 1}, colors: {' '.join('#' + bytes(color).hex() for color in original)}")
 
     try:
-        accepted = show(controller, bank_address, rainbow())
+        accepted = show(controller, bank, rainbow(), pads)
         print(f"\nThe controller has {'accepted' if accepted else 'NOT accepted'} the new colors.")
-        input("Do the pads show a rainbow? Press Enter to restore the original colors. ")
+        print(
+            "Do the pads show a rainbow? If not, switch to another bank and back, and look again."
+        )
+        input("Press Enter to restore the original colors. ")
     finally:
-        restored = show(controller, bank_address, original)
+        restored = show(controller, bank, original, pads)
         print("Original colors restored." if restored else "Could NOT restore the original colors.")
 
 
