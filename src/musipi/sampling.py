@@ -11,6 +11,7 @@ import soundfile
 
 from musipi import config, sounds
 from musipi.audio import AudioInput
+from musipi.recording import ABOVE_NOISE, LOWEST_THRESHOLD, SILENCE
 
 log = logging.getLogger(__name__)
 
@@ -21,14 +22,11 @@ Use = Callable[[int, str, np.ndarray], None]
 # The microphone hears the pad being hit, so the first moment is left out.
 SKIP_SECONDS = 0.1
 
-# Recordings that never get louder than this are treated as silence.
-SILENCE = 0.005
-
-# The level is measured in windows of this length. What counts as sound is several times louder
-# than the quietest windows, within these limits relative to the loudest one.
+# The level is measured in windows of this length.
 WINDOW_SECONDS = 0.005
-ABOVE_NOISE = 3
-LOWEST_THRESHOLD, HIGHEST_THRESHOLD = 0.03, 0.25
+
+# What counts as sound is never louder than this, relative to the loudest moment.
+HIGHEST_THRESHOLD = 0.25
 
 # How much is kept after the last sound, so that it can fade away.
 TAIL_SECONDS = 0.2
